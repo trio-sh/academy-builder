@@ -191,12 +191,12 @@ const OPENROUTER_MODELS = new Set([
 
 const KILO_DEFAULT_MODEL = "kilo-auto/free";
 const KILO_FALLBACK_MODELS = [
-  // Top 5 Kilo free models (ranked by context_length desc, then max_completion_tokens desc) — refreshed 2026-11-16
-  "inclusionai/ling-3.2-flash:free",           // ctx=1048576, max_tok=262144
-  "particle-ai/particle-1:free",               // ctx=1048576, max_tok=131072
+  // Top 5 Kilo free models (ranked by context_length desc, then max_completion_tokens desc) — refreshed 2026-11-30
+  "particle-ai/particle-1:free",               // ctx=1048576, max_tok=943718
   "reflection/beam-free",                      // ctx=1048576, max_tok=131072
   "baidu/ernie-5.5-flash-preview:free",        // ctx=1024000, max_tok=921600
   "nvidia/nemotron-3.5-super-vl:free",         // ctx=1000000, max_tok=131072
+  "nvidia/nemotron-3.5-lightning:free",        // ctx=1000000, max_tok=65536
   // OpenRouter free models (tool-capable)
   "tencent/hy3:free",
   "moonshotai/kimi-k2.6:free",
