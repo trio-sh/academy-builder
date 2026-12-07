@@ -73,16 +73,18 @@ const OPENROUTER_MODELS = new Set([
   "particle-ai/particle-1:free",
   "baidu/ernie-5.5-flash-preview:free",
   "thinkingmachines/inkling-2-small:free",
+  // Refreshed 2026-12-07
+  "recursive/flint-v1.1:free",
 ]);
 
 const DEFAULT_MODEL = "kilo-auto/free";
 const FALLBACK_MODELS = [
-  // Top 5 Kilo free models (ranked by context_length desc, then max_completion_tokens desc) — refreshed 2026-11-16
-  "inclusionai/ling-3.2-flash:free",                 // ctx=1048576, max_tok=262144
-  "particle-ai/particle-1:free",                     // ctx=1048576, max_tok=131072
-  "reflection/beam-free",                            // ctx=1048576, max_tok=131072
-  "baidu/ernie-5.5-flash-preview:free",              // ctx=1024000, max_tok=921600
-  "nvidia/nemotron-3.5-super-vl:free",               // ctx=1000000, max_tok=131072
+  // Top 5 Kilo free models (ranked by context_length desc, then max_completion_tokens desc) — refreshed 2026-12-07
+  "subquadratic/subq-savant-1.4",                    // ctx=4194304, max_tok=4194304
+  "stealth/tinsel-alpha",                            // ctx=1048576, max_tok=943718
+  "particle-ai/particle-1:free",                     // ctx=1048576, max_tok=943718
+  "reflection/beam-contributor",                     // ctx=1048576, max_tok=131072
+  "scaledown/toolcall:free",                         // ctx=1000000, max_tok=900000
   "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", // ctx=256000, max_tok=65536, multimodal
   // OpenRouter free models
   "tencent/hy3:free",
@@ -124,6 +126,8 @@ const FALLBACK_MODELS = [
   "particle-ai/particle-1:free",                    // ctx=1048576, max_tok=131072, coding/agentic (Particle AI)
   "baidu/ernie-5.5-flash-preview:free",             // ctx=1024000, max_tok=921600, coding (Baidu)
   "thinkingmachines/inkling-2-small:free",          // ctx=1048576, max_tok=131072, coding/agentic (Thinking Machines)
+  // Refreshed 2026-12-07
+  "recursive/flint-v1.1:free",                      // ctx=262144, max_tok=235929, coding/agentic (Recursive)
 ];
 
 const VISION_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free";
