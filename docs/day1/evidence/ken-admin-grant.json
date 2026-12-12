@@ -1,0 +1,24 @@
+{
+  "at": "2026-12-12T18:54:26.103Z",
+  "project": "tnjyywtulpdyackmwnca",
+  "email": "kenedy@the3rdacademy.com",
+  "action": "grant",
+  "account_existed": true,
+  "environment": "pilot_active",
+  "before": {
+    "profile_role": "admin",
+    "is_active": true,
+    "roles": [
+      "oversight_administrator"
+    ]
+  },
+  "after": {
+    "profile_role": "admin",
+    "is_active": true,
+    "roles": [
+      "oversight_administrator"
+    ]
+  },
+  "is_admin_as_person": true,
+  "reset_email_requested": 200
+}

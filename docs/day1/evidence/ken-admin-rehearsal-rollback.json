@@ -1,0 +1,20 @@
+{
+  "at": "2026-12-12T18:55:05.077Z",
+  "project": "tnjyywtulpdyackmwnca",
+  "email": "grant-rehearsal@t3a.test",
+  "action": "rollback",
+  "account_existed": true,
+  "environment": "pilot_active",
+  "before": {
+    "profile_role": "admin",
+    "is_active": true,
+    "roles": [
+      "oversight_administrator"
+    ]
+  },
+  "after": {
+    "profile_role": "candidate",
+    "is_active": true,
+    "roles": null
+  }
+}
