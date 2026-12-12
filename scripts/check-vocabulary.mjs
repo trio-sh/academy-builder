@@ -95,6 +95,12 @@ const ALLOWLIST = new Set([
   // CR-343: closes the open write policies on the legacy tables. Like the CR-004 file above it must name those tables
   // (the retired skill passport and endorsement tables) to replace their policies; it adds no new use of the terms.
   "supabase/migrations/20270255000000_close_open_write_policies.sql",
+  // Site content (CR-354): the wording guard that refuses the non-American spelling of Behavioral in an administrator's edit has to name that spelling to refuse it,
+  // in the database, in the page code that checks it first, and in the tests that prove it is refused.
+  "supabase/migrations/20270257000000_site_content.sql",
+  "src/lib/siteContent.ts",
+  "src/test/db/site-content.db.test.ts",
+  "src/test/siteContent.test.ts",
 
   // Day 1 field registry: generated from the dictionary, it stores package
   // Table 5.1 (the list of retired terms the CI check enforces) as data.

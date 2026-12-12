@@ -38,6 +38,8 @@ EXCLUDES = [".claude/", "dist/", "docs/", "e2e/", "public/", "scripts/", "api/",
             # writes the legacy observation_feedback table, whose mark column keeps its original name (the observation pages read it; it is not renamed here)
             # states, in a test that asserts their absence, the retired words the old search description carried (Skill Passport, mentor-gated, a rating word), so the test must name them
             "src/test/seo.test.ts",
+            # the site content wording guard names the non-American spelling of Behavioral in order to refuse it (CR-354); the migration, its page-side twin and their tests
+            "supabase/migrations/20270257000000_site_content.sql", "src/lib/siteContent.ts", "src/test/db/site-content.db.test.ts", "src/test/siteContent.test.ts",
             "src/lib/observationFeedback.ts", "src/test/db/observation-feedback-ids.db.test.ts",
             # closes the open write policies on the legacy tables, two of which carry the grandfathered table names endorsements and skill_passports (CR-343)
             "supabase/migrations/20270255000000_close_open_write_policies.sql",
