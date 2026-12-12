@@ -36,6 +36,8 @@ EXCLUDES = [".claude/", "dist/", "docs/", "e2e/", "public/", "scripts/", "api/",
             # the D9 content load and the D9 demonstration fixtures carry authored source text as data (CR-082 pattern): scenario prose such as a rating or a scoring template inside a workplace situation, which D9 Section 13 leaves out of scope
             "supabase/migrations/20270222000000_d9_content_registry.sql", "supabase/migrations/20270223000000_d9_demonstration_fixtures.sql",
             # writes the legacy observation_feedback table, whose mark column keeps its original name (the observation pages read it; it is not renamed here)
+            # states, in a test that asserts their absence, the retired words the old search description carried (Skill Passport, mentor-gated, a rating word), so the test must name them
+            "src/test/seo.test.ts",
             "src/lib/observationFeedback.ts", "src/test/db/observation-feedback-ids.db.test.ts",
             # closes the open write policies on the legacy tables, two of which carry the grandfathered table names endorsements and skill_passports (CR-343)
             "supabase/migrations/20270255000000_close_open_write_policies.sql",

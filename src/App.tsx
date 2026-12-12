@@ -4,6 +4,7 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
+import { applyMeta } from "./lib/seo";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ProtectedRoute, PublicOnlyRoute } from "@/components/ProtectedRoute";
 
@@ -69,6 +70,13 @@ import { Chatbot } from "./components/Chatbot";
 
 const queryClient = new QueryClient();
 
+/** page title, description, canonical address and robots hint follow the route (src/lib/seo.ts) */
+const SeoRoute = () => {
+  const { pathname } = useLocation();
+  useEffect(() => { applyMeta(pathname); }, [pathname]);
+  return null;
+};
+
 const App = () => (
   <QueryClientProvider client={queryClient}>
     <AuthProvider>
@@ -77,6 +85,7 @@ const App = () => (
         <Sonner />
         <BrowserRouter>
           <ScrollToTop />
+          <SeoRoute />
           <Routes>
             {/* Public routes */}
             <Route path="/" element={<Index />} />
