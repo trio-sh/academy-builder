@@ -21,6 +21,7 @@ import {
 } from "@/components/dashboard/primitives";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import SiteContentAdmin from "./SiteContentAdmin";
 import AdvertsStaging from "@/pages/dashboard/AdvertsStaging";
 import type { Database } from "@/types/database.types";
 import {
@@ -90,7 +91,7 @@ import {
   Palette,
   Bot,
   PanelLeftClose,
-  PanelLeft, Megaphone
+  PanelLeft, Megaphone, PencilLine
 } from "lucide-react";
 
 type Profile = Database["public"]["Tables"]["profiles"]["Row"];
@@ -155,6 +156,7 @@ const navItems = [
   { name: "Schools", href: "/dashboard/admin/schools", icon: GraduationCap },
   { name: "Communications", href: "/dashboard/admin/communications", icon: Mail },
   { name: "Advertisements", href: "/dashboard/admin/adverts", icon: Megaphone },
+  { name: "Site content", href: "/dashboard/admin/site-content", icon: PencilLine },
   { name: "Reports", href: "/dashboard/admin/reports", icon: FileText },
   { name: "Evidence Review", href: "/dashboard/admin/evidence-review", icon: ShieldCheck },
   { name: "D1 Issuance", href: "/dashboard/admin/d1-issuance", icon: ShieldCheck },
@@ -2616,6 +2618,7 @@ const AdminDashboard = () => {
         <Route path="schools" element={<SchoolsManagement />} />
         <Route path="communications" element={<CommunicationsPage />} />
         <Route path="adverts" element={<AdvertsStaging />} />
+        <Route path="site-content" element={<SiteContentAdmin />} />
         <Route path="reports" element={<Reports />} />
         <Route path="evidence-review" element={<EvidenceReview />} />
         <Route path="d1-issuance" element={<D1IssuanceCoordinator />} />
