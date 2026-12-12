@@ -12,3 +12,9 @@ Allow: /
 
 User-agent: *
 Allow: /
+Disallow: /dashboard/
+Disallow: /auth/
+Disallow: /print/
+Disallow: /test-chat
+
+Sitemap: https://the3rdacademy.com/sitemap.xml

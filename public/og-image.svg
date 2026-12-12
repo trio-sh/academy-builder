@@ -50,7 +50,7 @@
     <path d="M22 22 L26 14 L30 22 L38 22 L32 27 L34 35 L26 30 L18 35 L20 27 L14 22 Z" fill="#A5B4FC" fill-opacity="0.9" transform="scale(0.5) translate(20 20)"/>
     <text x="46" y="29" font-family="Poppins, 'Helvetica Neue', Arial, sans-serif"
           font-size="16" font-weight="500" fill="#C7D2FE" letter-spacing="0.5">
-      Workplace-Ready Behavioral Documentation
+      Mentor-led behavioral evidence
     </text>
   </g>
 
@@ -73,8 +73,8 @@
     </text>
     <text font-family="Poppins, 'Helvetica Neue', Arial, sans-serif"
           font-size="76" font-weight="800" fill="url(#text-accent)" letter-spacing="-2">
-      <tspan x="0" y="180">Behavioral Workplace</tspan>
-      <tspan x="0" y="266">Readiness.</tspan>
+      <tspan x="0" y="180">A dated record of</tspan>
+      <tspan x="0" y="266">workplace conduct.</tspan>
     </text>
   </g>
 
@@ -91,7 +91,7 @@
   <g transform="translate(1120, 585)">
     <text font-family="'JetBrains Mono', ui-monospace, monospace"
           font-size="15" font-weight="500" fill="#A5B4FC" letter-spacing="2" text-anchor="end">
-      ● LIVE · Aug 22 2026
+      Behavioral Evidence Report
     </text>
   </g>
 </svg>
