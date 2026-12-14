@@ -26,6 +26,7 @@ export default function MeetingRoom() {
   const { user, profile } = useAuth();
   const myId = user?.id ?? "";
   const myName = displayName(profile as any);
+  const myRole = (profile as { role?: string } | null)?.role;
   const valid = MEETING_ID.test(id);
   const st = useMeetingState(id, myId, valid && !!myId);
   const { meeting, members, admissions, hands, hostMuted, captions, consents, notes, nameOf } = st;
@@ -154,6 +155,11 @@ export default function MeetingRoom() {
   };
   const deleteTranscript = async () => { if (window.confirm("Delete the transcript and the notes for everyone? This cannot be undone.")) { const { error: err } = await db.rpc("meeting_delete_transcript", { p_meeting: id }); if (err) toast.error(explain(err.message)); else { toast.success("Deleted"); void st.reload(); } } };
   const download = () => { const url = URL.createObjectURL(new Blob([transcriptText(meeting?.title ?? "Meeting", lines, notes)], { type: "text/plain;charset=utf-8" })); const a = document.createElement("a"); a.href = url; a.download = "transcript.txt"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
+  const emailNotes = async () => {
+    const { data, error: err } = await supabase.functions.invoke("send-email", { body: { kind: "meeting_summary", meeting_id: id } });
+    if (err) return void toast.error("The email could not be sent right now. The notes are saved on this page.");
+    toast.success(`Notes emailed to ${(data as { sent?: number })?.sent ?? 0} people`);
+  };
   const myConsent = (agreed: boolean) => call("meeting_set_my_consent", { p_agreed: agreed });
   const toggleFullscreen = useCallback(async () => { if (document.fullscreenElement) await document.exitFullscreen(); else await room.current?.requestFullscreen?.(); }, []);
   const toggleView = useCallback(() => setView((v) => (v === "gallery" ? "speaker" : "gallery")), []);
@@ -173,7 +179,7 @@ export default function MeetingRoom() {
 
   const leave = async () => { const ending = session.current; session.current = null; setFlow("left"); await ending?.leave(); };      // the screen answers at once; the connections close behind it
   const call = async (fn: string, args: Record<string, unknown>, ok?: string) => { const { data, error: err } = await db.rpc(fn, { p_meeting: id, ...args }); if (err) toast.error(explain(err.message)); else if (ok) toast.success(ok); return data; };
-  const endForAll = async () => { const { error: err } = await db.rpc("meeting_end", { p_meeting: id }); if (err) toast.error(explain(err.message)); };
+  const endForAll = async () => { const { error: err } = await db.rpc("meeting_end", { p_meeting: id }); if (err) toast.error(explain(err.message)); else void supabase.functions.invoke("meeting-wrapup", { body: { meeting_id: id } }); };      // the notes start at once; the schedule would do it within minutes anyway
   const send = async () => { const body = draft.trim(); if (!body) return; setDraft(""); const { error: err } = await db.rpc("meeting_post_message", { p_meeting: id, p_body: body }); if (err) { toast.error(explain(err.message)); setDraft(body); } };
   const share = async () => { try { session.current?.sharing ? await session.current.stopShare() : await session.current?.startShare(); } catch { /* the person closed the picker */ } };
 
@@ -186,6 +192,10 @@ export default function MeetingRoom() {
   if (mine === "denied") return <Centered title="The host did not let you in"><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
   if (ended) return (
     <Centered title="This meeting has ended">
+      {meeting.transcribe && !notes && (meeting.wrapup_status === "pending" || meeting.wrapup_status === "working") && <p data-testid="wrapup-working" className="text-sm text-slate-300">The notes are being made. This page updates by itself.</p>}
+      {meeting.wrapup_status === "failed" && !notes && <p data-testid="wrapup-failed" className="text-sm text-amber-200">The notes could not be made yet. They will be tried again shortly{isHost ? ", or you can make them yourself below" : ""}.</p>}
+      {meeting.wrapup_posted_at && <p data-testid="wrapup-posted" className="text-sm text-slate-300">The notes were posted to the Board forum.{myRole === "admin" && <> <Link className="underline" to="/board-forum">Open the forum</Link></>}</p>}
+      {isHost && notes && <button data-testid="notes-email" className="rounded bg-slate-700 px-3 py-1 text-xs" onClick={emailNotes}>{meeting.wrapup_emailed_at ? "Email the notes to the attendees again" : "Email the notes to the attendees"}</button>}
       {(lines.length > 0 || notes) && <div className="w-full max-w-2xl rounded bg-white p-1 text-left text-slate-900" data-testid="ended-transcript"><TranscriptPanel tone="light" lines={lines} notes={notes} isHost={isHost} busy={makingNotes} onMakeNotes={makeNotes} onDelete={deleteTranscript} onDownload={download} empty="" /></div>}
       <Link className="underline" to="/meetings">Your meetings</Link>
     </Centered>);

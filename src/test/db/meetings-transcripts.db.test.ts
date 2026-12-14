@@ -14,7 +14,9 @@ const as = (u: string | null, sql: string, role = "authenticated") => asRole(c, 
 const call = (u: string, fn: string, ...args: (string | number | boolean | null)[]) => as(u, `select public.${fn}(${args.map((a) => (a === null ? "null" : typeof a === "string" ? `'${a.replace(/'/g, "''")}'` : String(a))).join(", ")}) r`);
 const mk = async (u: string, kind: string, invitees: string[], waiting = false) => {
   const r = await as(u, `select public.meeting_create('${kind}', 'T', array[${invitees.map((i) => `'${i}'::uuid`).join(",")}]::uuid[], null, 60, null, 'none', ${waiting}) r`);
-  if (r.msg !== "ok") throw new Error(r.msg); return r.r as string;
+  if (r.msg !== "ok") throw new Error(r.msg);
+  await c.query(`update public.meetings set transcribe = false where meeting_id = '${r.r}'`);     // these tests start from off; the default for new meetings is tested in the wrap-up file
+  return r.r as string;
 };
 const enter = async (id: string, ...users: string[]) => { for (const u of users) { const r = await call(u, "meeting_request_entry", id); if (r.msg !== "ok") throw new Error(r.msg); } };
 const readCount = async (u: string | null, id: string, role = "authenticated") => { const r = await as(u, `select count(*)::int r from public.meeting_captions where meeting_id='${id}'`, role); return r.msg === "ok" ? (r.r as number) : -1; };
@@ -25,7 +27,7 @@ beforeAll(async () => {
     create table if not exists realtime.messages (id uuid default gen_random_uuid(), topic text, extension text, payload jsonb, event text, private boolean default true);
     create or replace function realtime.topic() returns text language sql stable as $$ select nullif(current_setting('realtime.topic', true), '') $$;
     alter table realtime.messages enable row level security; grant usage on schema realtime to authenticated; grant select, insert on realtime.messages to authenticated;`);
-  for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
+  for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
   ADM = await mkParticipant(c, tag(), "admin"); ADM2 = await mkParticipant(c, tag(), "admin"); EMP = await mkParticipant(c, tag(), "employer");
   MENT = await mkParticipant(c, tag(), "mentor"); CAND = await mkParticipant(c, tag()); STRANGER = await mkParticipant(c, tag());
   const mp = (await run(c, `insert into mentor_profiles(profile_id) values ('${MENT}') returning id`))[0].id;

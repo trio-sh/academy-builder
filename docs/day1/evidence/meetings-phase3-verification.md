@@ -7,3 +7,9 @@
 - Type check, vocabulary lock, forbidden-identifier ratchet (1931 against 1936), build: pass.
 - Live: migration 20270263 applied (record beside this file); `meeting-notes` deployed: no sign-in 401, public key 401, guest 404, host got real notes, second request within two minutes 429.
 - Not verified: the browser's real speech recognition (it needs Chrome with the internet); a mentor and candidate meeting in a browser (covered in the database tests and unit tests; no assigned test pair exists on the live project); recording is not built.
+
+## Phase 3b (automatic wrap-up, Board forum, richer notes)
+- Unit tests 775 pass (45 files). Database tests: wrap-up and forum 9 (ten rule breaks, nine caught; the ninth, row locking, needs two connections and is reviewed by reading), transcripts 14, meetings 20, phase 2 22, email 6. Notes function: breaks in the prompt rules, retry, long-meeting parts, merge step and chunk limits caught (one redundant guard against a fake closing mark is also covered by the cleaner that runs first).
+- Browser tests: 17 pass, two full runs in a row (employer meeting starts with transcript on, host can turn it off and on, notes made by themselves after the meeting by the real AI service, Board forum for administrators and refused to an employer).
+- Live: migration 20270264 applied; pg_cron and pg_net switched on and a schedule every five minutes created (`meeting-wrapup`); `meeting-wrapup`, `meeting-notes` and `send-email` redeployed (no sign-in 401 each). A synthetic board meeting made directly in the database was picked up by the schedule within five minutes, notes were made and posted to the Board forum (checked, then deleted). A second one run by the host path showed the richer notes: summary, attendees, key points by speaker, decisions, action items with owner and due date, open questions, dates and numbers. Test data removed.
+- Not verified: the email step (the mailbox login is still refused by the mail server).

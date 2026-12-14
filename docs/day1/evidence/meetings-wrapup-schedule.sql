@@ -1,0 +1,7 @@
+-- Applied live on 14 Dec 2026 (values left out here): the schedule that runs the meeting wrap-up every five minutes.
+-- create extension if not exists pg_net with schema extensions; create extension if not exists pg_cron;
+-- select vault.create_secret('<random secret, also set as the function secret WRAPUP_SECRET>', 'wrapup_secret', 'header secret for the meeting wrap-up schedule');
+-- select cron.schedule('meeting-wrapup', '*/5 * * * *', $job$ select net.http_post(url := 'https://<project>.supabase.co/functions/v1/meeting-wrapup',
+--     headers := jsonb_build_object('Content-Type','application/json','Authorization','Bearer <public anon key>','x-wrapup-secret',(select decrypted_secret from vault.decrypted_secrets where name='wrapup_secret')),
+--     body := '{}'::jsonb, timeout_milliseconds := 55000); $job$);
+-- Undo: select cron.unschedule('meeting-wrapup');

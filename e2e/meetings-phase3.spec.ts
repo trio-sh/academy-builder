@@ -57,18 +57,20 @@ const say = async (p: Page, text: string) => expect.poll(async () => p.evaluate(
 const captions = (id: string) => get("admin", `meeting_captions?meeting_id=eq.${id}&select=speaker_id,body&order=caption_id`);
 
 test.describe("meetings, phase 3", () => {
-  test("off by default; the host turns it on; everyone is told; each person's words are kept under their own name; opting out and muting stop it", async ({ browser }) => {
+  test("on by default for an employer meeting, with everyone told; the host can turn it off and on; each person's words are kept under their own name; opting out and muting stop it", async ({ browser }) => {
     test.setTimeout(240000);
     const { a, e, id } = await twoInACall(browser, "E2E transcript");
-    // off: no banner, nobody listens, the database refuses a phrase, and only the host has the switch
-    await expect(a.page.getByTestId("transcript-banner")).toHaveCount(0); await expect(e.page.getByTestId("transcript-banner")).toHaveCount(0);
-    expect(await e.page.evaluate(() => (window as any).__listening())).toBe(false);
-    expect((await rpc("employer", "meeting_add_caption", { p_meeting: id, p_text: "sneaky" })).body).toContain("MEETING_TRANSCRIPT_OFF");
-    expect((await rpc("employer", "meeting_set_transcription", { p_meeting: id, p_on: true })).body).toContain("MEETING_HOST_ONLY");
-    await e.page.getByTestId("ctl-people").click(); await expect(e.page.getByTestId("transcript-toggle")).toHaveCount(0);
-    // the host turns it on
-    await a.page.getByTestId("ctl-people").click(); await a.page.getByTestId("transcript-toggle").click();
+    // on from the start: everyone is told, only the host has the switch, and a guest cannot turn it on or off
     for (const p of [a.page, e.page]) { await expect(p.getByTestId("transcript-banner")).toHaveAttribute("data-active", "true", { timeout: 20000 }); await expect(p.getByText("Captions and a transcript are on")).toBeVisible(); }
+    expect((await rpc("employer", "meeting_set_transcription", { p_meeting: id, p_on: false })).body).toContain("MEETING_HOST_ONLY");
+    await e.page.getByTestId("ctl-people").click(); await expect(e.page.getByTestId("transcript-toggle")).toHaveCount(0);
+    // the host turns it off: nothing is taken down; then on again
+    await a.page.getByTestId("ctl-people").click(); await a.page.getByTestId("transcript-toggle").click();
+    for (const p of [a.page, e.page]) await expect(p.getByTestId("transcript-banner")).toHaveCount(0, { timeout: 20000 });
+    await expect.poll(async () => e.page.evaluate(() => (window as any).__listening()), { timeout: 15000 }).toBe(false);
+    expect((await rpc("employer", "meeting_add_caption", { p_meeting: id, p_text: "sneaky" })).body).toContain("MEETING_TRANSCRIPT_OFF");
+    await a.page.getByTestId("transcript-toggle").click();
+    for (const p of [a.page, e.page]) await expect(p.getByTestId("transcript-banner")).toHaveAttribute("data-active", "true", { timeout: 20000 });
     await expect.poll(async () => e.page.evaluate(() => (window as any).__listening()), { timeout: 15000 }).toBe(true);
     // words are kept under the speaker's own name and shown to the other side as captions
     await say(e.page, "hello from the employer");
@@ -97,11 +99,10 @@ test.describe("meetings, phase 3", () => {
     await a.ctx.close(); await e.ctx.close();
   });
 
-  test("after the meeting: the transcript is readable by those who were in it and not by others; the host makes notes (the real AI service) and deletes it all", async ({ browser }) => {
+  test("after the meeting: the notes are made by themselves; the transcript is readable by those who were in it and not by others; the host deletes it all", async ({ browser }) => {
     test.setTimeout(240000);
     const { a, e, id } = await twoInACall(browser, "E2E notes");
-    await a.page.getByTestId("ctl-people").click(); await a.page.getByTestId("transcript-toggle").click();
-    await expect(e.page.getByTestId("transcript-banner")).toHaveAttribute("data-active", "true", { timeout: 20000 });
+    await expect(e.page.getByTestId("transcript-banner")).toHaveAttribute("data-active", "true", { timeout: 20000 });      // on from the start
     const talk: [Page, string][] = [[a.page, "Let us review the hiring plan for the spring."], [e.page, "We need two engineers and one designer by April."], [a.page, "Agreed, I will post the roles on Monday."], [e.page, "I will send you the job descriptions today."], [a.page, "Good. Budget approval is still open."], [e.page, "I will ask finance for an answer by Friday."]];
     for (const [p, t] of talk) { await say(p, t); await new Promise((r) => setTimeout(r, 400)); }
     await expect.poll(async () => (await captions(id)).length, { timeout: 20000 }).toBe(6);
@@ -111,24 +112,42 @@ test.describe("meetings, phase 3", () => {
     await expect(a.page.getByTestId("ended-transcript")).toBeVisible({ timeout: 20000 });
     await expect(a.page.getByTestId("transcript-list")).toContainText("hiring plan");
     await expect(e.page.getByTestId("ended-transcript")).toBeVisible({ timeout: 30000 });
-    await expect(e.page.getByTestId("notes-make")).toHaveCount(0); await expect(e.page.getByTestId("transcript-delete")).toHaveCount(0);   // only the host
+    await expect(e.page.getByTestId("transcript-delete")).toHaveCount(0);   // only the host
     // a person who was not in it cannot read a word
     expect(await get("candidate", `meeting_captions?meeting_id=eq.${id}&select=body`)).toEqual([]);
     // download
     const [dl] = await Promise.all([a.page.waitForEvent("download"), a.page.getByTestId("transcript-download").click()]);
     const txt = readFileSync(await dl.path()!, "utf8"); expect(txt).toContain("TRANSCRIPT"); expect(txt).toContain("Test Employer: We need two engineers");
-    // notes from the real service
-    await a.page.getByTestId("notes-make").click();
-    await expect(a.page.getByTestId("notes")).toBeVisible({ timeout: 90000 });
+    // the notes are made by themselves when the meeting ends (the real AI service), for everyone who was in it to read; the email step cannot send here (test addresses are never mailed)
+    await expect(a.page.getByTestId("notes")).toBeVisible({ timeout: 120000 });
     await expect(a.page.getByTestId("notes")).toContainText(/Summary/i); await expect(a.page.getByTestId("notes")).toContainText(/Action items/i);
     await expect(e.page.getByTestId("notes")).toBeVisible({ timeout: 30000 });
-    // too soon to make them again
+    expect((await get("admin", `meetings?meeting_id=eq.${id}&select=wrapup_status,wrapup_posted_at`))[0]).toMatchObject({ wrapup_posted_at: null });     // an employer meeting is not posted to the board forum
+    // asked for again by hand too soon: refused
     expect((await (await fetch(`${SUPABASE}/functions/v1/meeting-notes`, { method: "POST", headers: { apikey: ANON, Authorization: `Bearer ${token("admin")}`, "Content-Type": "application/json" }, body: JSON.stringify({ meeting_id: id }) })).status)).toBe(429);
     // the host deletes it all
     a.page.once("dialog", (d) => void d.accept());
     await a.page.getByTestId("transcript-delete").click();
     await expect.poll(async () => (await captions(id)).length, { timeout: 15000 }).toBe(0);
     expect(await get("admin", `meeting_notes?meeting_id=eq.${id}&select=body`)).toEqual([]);
+    await a.ctx.close(); await e.ctx.close();
+  });
+
+  test("the Board forum is for administrators: they post and reply; an employer cannot see or write to it", async ({ browser }) => {
+    test.setTimeout(120000);
+    const a = await person(browser, "admin"); const title = `E2E forum ${Date.now()}`;
+    await a.page.goto("/board-forum"); await expect(a.page.getByTestId("board-forum")).toBeVisible({ timeout: 20000 });
+    await a.page.getByTestId("forum-title").fill(title); await a.page.getByTestId("forum-draft").fill("A note for the board"); await a.page.getByTestId("forum-post").click();
+    const row = a.page.getByTestId("forum-post-row").filter({ hasText: title }); await expect(row).toBeVisible({ timeout: 15000 });
+    await row.getByRole("button", { name: "Reply" }).click(); await a.page.getByTestId("forum-reply-input").fill("A reply"); await a.page.getByTestId("forum-reply-send").click();
+    await expect(row.getByTestId("forum-reply")).toContainText("A reply", { timeout: 15000 });
+    // an employer: the page is not theirs, the data is not theirs, and writing is refused
+    expect(await get("employer", "board_forum_posts?select=post_id")).toEqual([]);
+    expect((await rpc("employer", "board_forum_post", { p_channel: "general", p_body: "let me in" })).body).toContain("FORUM_ADMIN_ONLY");
+    const e = await person(browser, "employer"); await e.page.goto("/board-forum"); await expect(e.page.getByTestId("board-forum")).toHaveCount(0, { timeout: 15000 });
+    // clean up: delete the post (the reply goes with it)
+    a.page.once("dialog", (d) => void d.accept());
+    await row.getByRole("button", { name: "Delete", exact: true }).click(); await expect(row).toHaveCount(0, { timeout: 15000 });
     await a.ctx.close(); await e.ctx.close();
   });
 });

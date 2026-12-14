@@ -6,7 +6,7 @@ import { displayName, type MeetingKind } from "@/lib/meeting/logic";
 // the meeting tables are newer than the generated types
 export const db = supabase as unknown as { from: (t: string) => any; rpc: (f: string, a: Record<string, unknown>) => Promise<{ data: any; error: { message: string } | null }> };
 
-export interface MeetingRow { meeting_id: string; kind: MeetingKind; title: string; host_id: string; status: "open" | "ended"; locked: boolean; waiting_room: boolean; starts_at: string | null; duration_minutes: number | null; timezone: string | null; series_id: string | null; series_index: number | null; recurrence: string; transcribe: boolean; transcript_cleared_at: string | null }
+export interface MeetingRow { meeting_id: string; kind: MeetingKind; title: string; host_id: string; status: "open" | "ended"; locked: boolean; waiting_room: boolean; starts_at: string | null; duration_minutes: number | null; timezone: string | null; series_id: string | null; series_index: number | null; recurrence: string; transcribe: boolean; transcript_cleared_at: string | null; wrapup_status: "pending" | "working" | "done" | "skipped" | "failed" | null; wrapup_posted_at: string | null; wrapup_emailed_at: string | null }
 export interface Member { user_id: string; member_role: "host" | "guest"; name: string }
 export type Admission = "waiting" | "admitted" | "denied" | "removed";
 export interface Hand { user_id: string; raised_at: string }

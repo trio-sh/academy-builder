@@ -45,3 +45,19 @@ ${occ.some((o) => o.starts_at) ? `<p>A calendar file is attached so the time sho
   const events: IcsEvent[] = occ.filter((o) => o.starts_at).map((o) => ({ uid: o.meeting_id, start: o.starts_at!, durationMin: o.duration_minutes ?? 60, title, url: link(o), organiserTz: o.timezone, description: `${kind}, hosted by ${stripBreaks(hostName || "")}` }));
   return { subject, html, text, ics: events.length ? buildIcs(events, a.now) : null };
 }
+
+/** the notes of a meeting, sent to the people who were in it */
+export function renderSummaryMail(a: { title: string; kind: string; notes: string; guestName: string; appUrl: string; meetingId: string }): Rendered {
+  const link = `${a.appUrl.replace(/\/+$/, "")}/meet/${a.meetingId}`;
+  const title = stripBreaks(a.title);
+  const kind = KIND_LABEL[a.kind] ?? "Meeting";
+  const html = `<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#14142b;line-height:1.5">
+<p>Hello ${esc(a.guestName || "there")},</p>
+<p>Here are the notes from the ${esc(kind.toLowerCase())} <strong>${esc(title)}</strong>, which you were in. They were made automatically by AI from the meeting transcript, so please check them.</p>
+<pre style="white-space:pre-wrap;font-family:inherit;background:#f4f4f8;padding:12px;border-radius:6px">${esc(a.notes)}</pre>
+<p>The full transcript is on the meeting page, for the people who were in the meeting: <a href="${esc(link)}">${esc(link)}</a></p>
+<p style="color:#555;font-size:12px">The 3rd Academy · sent because you were in this meeting.</p>
+</body></html>`;
+  const text = `Hello ${a.guestName || "there"},\n\nNotes from the ${kind.toLowerCase()} ${title}, made automatically by AI from the transcript (please check them):\n\n${a.notes}\n\nThe full transcript: ${link}\n`;
+  return { subject: `Meeting notes: ${title}`.slice(0, 200), html, text, ics: null };
+}
