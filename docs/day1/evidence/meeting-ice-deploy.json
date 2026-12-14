@@ -1,0 +1,12 @@
+{
+  "function": "meeting-ice",
+  "project": "tnjyywtulpdyackmwnca",
+  "deployed_at": "2026-12-14",
+  "verify_jwt": false,
+  "reason_verify_jwt_false": "the function checks the caller itself (auth.getUser and the database's meeting_can_join) and returns 401 or 403; the gateway check is not relied on",
+  "source_sha256": "3aa3369f0cefe928ee48b0d038904b08c4f424c7d68a341e182b4214d308ba6c",
+  "secrets_set_by_name_only": ["CF_TURN_KEY_ID", "CF_TURN_API_TOKEN"],
+  "secrets_note": "values were supplied by the Founder for the relay service and set as function secrets; they are not in this repository, in any file, or in any response. Rotate them when the Founder chooses.",
+  "live_checks": { "no_sign_in": 401, "public_key_only": 401, "member_of_open_meeting": 200, "stranger": 403 },
+  "rollback": "delete the function in the Supabase dashboard (or via the management API); calls then fall back to public STUN only"
+}
