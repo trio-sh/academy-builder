@@ -171,7 +171,7 @@ export default function MeetingRoom() {
   }, [flow, toggleMute, toggleCamera, toggleHand, toggleFullscreen, toggleView]);
   useEffect(() => { if (panel === "chat") setUnread(0); }, [panel, chat.length]);
 
-  const leave = async () => { await session.current?.leave(); session.current = null; setFlow("left"); };
+  const leave = async () => { const ending = session.current; session.current = null; setFlow("left"); await ending?.leave(); };      // the screen answers at once; the connections close behind it
   const call = async (fn: string, args: Record<string, unknown>, ok?: string) => { const { data, error: err } = await db.rpc(fn, { p_meeting: id, ...args }); if (err) toast.error(explain(err.message)); else if (ok) toast.success(ok); return data; };
   const endForAll = async () => { const { error: err } = await db.rpc("meeting_end", { p_meeting: id }); if (err) toast.error(explain(err.message)); };
   const send = async () => { const body = draft.trim(); if (!body) return; setDraft(""); const { error: err } = await db.rpc("meeting_post_message", { p_meeting: id, p_body: body }); if (err) { toast.error(explain(err.message)); setDraft(body); } };
