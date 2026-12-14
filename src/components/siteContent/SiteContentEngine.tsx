@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { metaFor } from "@/lib/seo";
+import { ACCEPT, BUCKET, checkImageFile, mediaName } from "@/lib/siteMedia";
 import {
   applyChanges, checkValue, ensureStyle, isEditableText, isEditorUi, linkKey, imageKey, textKey, norm, originalAttr, originalText, sectionKeyOf, sectionsOf, type Change, type Changes, type Kind,
 } from "@/lib/siteContent";
@@ -155,6 +156,27 @@ function EditPopover({ target, effective, onClose, onSave }: { target: Target; e
   const [hide, setHide] = useState(sec ? effective.get(secKey)?.kind === "hide" : false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploaded, setUploaded] = useState<string | null>(null);
+  const [library, setLibrary] = useState<string[]>([]);
+  const publicUrl = (name: string) => supabase.storage.from(BUCKET).getPublicUrl(name).data.publicUrl;
+  const loadLibrary = useCallback(async () => {
+    const { data } = await supabase.storage.from(BUCKET).list("", { limit: 24, sortBy: { column: "created_at", order: "desc" } });
+    setLibrary((data ?? []).filter((o) => o.name && !o.name.startsWith(".")).map((o) => o.name));
+  }, []);
+  useEffect(() => { if (img) void loadLibrary(); }, [img, loadLibrary]);
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setError(null); setUploaded(null); setUploading(true);
+    try {
+      const { problem, kind } = await checkImageFile(file);
+      if (problem || !kind) return setError(problem);
+      const name = mediaName(file.name, kind, Date.now(), Math.random().toString(36).slice(2, 8));
+      const { error: err } = await supabase.storage.from(BUCKET).upload(name, file, { contentType: kind, cacheControl: "31536000", upsert: false });
+      if (err) return setError(/security|policy|not allowed|unauthor/i.test(err.message) ? "Only an administrator can upload pictures." : `The picture could not be uploaded: ${err.message}`);
+      setImage(publicUrl(name)); setUploaded(name); void loadLibrary();
+    } finally { setUploading(false); }
+  };
   const wasHidden = sec ? effective.get(secKey)?.kind === "hide" : false;
 
   const submit = async () => {
@@ -171,16 +193,36 @@ function EditPopover({ target, effective, onClose, onSave }: { target: Target; e
   const left = Math.min(Math.max(8, target.x), window.innerWidth - 400), top = Math.min(Math.max(8, target.y + 12), window.innerHeight - 420);
   const field = "w-full rounded border border-slate-300 bg-white p-2 text-sm text-slate-900";
   return (
-    <div data-testid="cms-popover" role="dialog" aria-label="Change this page" style={{ left, top }} className="fixed z-[10000] w-[24rem] space-y-3 rounded-lg border border-indigo-300 bg-white p-4 text-sm text-slate-900 shadow-2xl">
+    <div data-testid="cms-popover" role="dialog" aria-label="Change this page" style={{ left, top: img ? 8 : top }} className="fixed z-[10000] max-h-[88vh] w-[24rem] space-y-3 overflow-y-auto rounded-lg border border-indigo-300 bg-white p-4 text-sm text-slate-900 shadow-2xl">
       {tn && (<label className="block"><span className="mb-1 block font-semibold">Wording</span>
         <textarea data-testid="cms-text" className={field} rows={Math.min(8, Math.max(2, Math.ceil(text.length / 40)))} value={text} onChange={(e) => setText(e.target.value)} />
         {text !== textOrig && <button type="button" className="mt-1 text-xs text-indigo-700 underline" onClick={() => setText(textOrig)}>Use the page's own wording</button>}</label>)}
       {a && (<label className="block"><span className="mb-1 block font-semibold">Where this link goes</span>
         <input data-testid="cms-link" className={field} value={link} onChange={(e) => setLink(e.target.value)} />
         {link !== linkOrig && <button type="button" className="mt-1 text-xs text-indigo-700 underline" onClick={() => setLink(linkOrig)}>Use the page's own link</button>}</label>)}
-      {img && (<label className="block"><span className="mb-1 block font-semibold">Image address</span>
-        <input data-testid="cms-image" className={field} value={image} onChange={(e) => setImage(e.target.value)} />
-        {image !== imgOrig && <button type="button" className="mt-1 text-xs text-indigo-700 underline" onClick={() => setImage(imgOrig)}>Use the page's own image</button>}</label>)}
+      {img && (
+        <div className="space-y-2">
+          <label className="block"><span className="mb-1 block font-semibold">Image</span>
+            <img src={image} alt="" data-testid="cms-image-preview" className="mb-2 max-h-32 max-w-full rounded border border-slate-200 object-contain" />
+            <span className="mb-1 block text-xs text-slate-600">Upload a picture (JPEG, PNG, GIF or WebP, up to 5 MB):</span>
+            <input data-testid="cms-upload" type="file" accept={ACCEPT} disabled={uploading} onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} className="block w-full text-xs" />
+          </label>
+          {uploading && <p data-testid="cms-uploading" className="text-xs text-slate-600">Uploading…</p>}
+          {uploaded && <p data-testid="cms-uploaded" className="text-xs text-emerald-700">Uploaded. Choose "Save to draft" to use it on this page.</p>}
+          {library.length > 0 && (
+            <div>
+              <span className="mb-1 block text-xs text-slate-600">Or choose one already uploaded:</span>
+              <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto" data-testid="cms-library">
+                {library.map((n) => (
+                  <button key={n} type="button" title={n} onClick={() => { setImage(publicUrl(n)); setUploaded(null); }} className="h-10 w-10 overflow-hidden rounded border border-slate-300">
+                    <img src={publicUrl(n)} alt={n} className="h-full w-full object-cover" />
+                  </button>))}
+              </div>
+            </div>)}
+          <label className="block"><span className="mb-1 block text-xs text-slate-600">Or an image address</span>
+            <input data-testid="cms-image" className={field} value={image} onChange={(e) => setImage(e.target.value)} /></label>
+          {image !== imgOrig && <button type="button" className="text-xs text-indigo-700 underline" onClick={() => setImage(imgOrig)}>Use the page's own image</button>}
+        </div>)}
       {sec && (<label className="flex items-center gap-2"><input data-testid="cms-hide" type="checkbox" checked={hide} onChange={(e) => setHide(e.target.checked)} /><span>Hide the whole section "{sec.label.slice(0, 40)}"</span></label>)}
       {!tn && !a && !img && !sec && <p>Nothing here can be changed.</p>}
       {error && <p data-testid="cms-error" role="alert" className="text-red-700">{error}</p>}
