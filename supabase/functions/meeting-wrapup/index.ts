@@ -1,0 +1,51 @@
+// Edge function entry for the wrap-up after a meeting. Called on a schedule by the database (with WRAPUP_SECRET) and by the host when they end a meeting. See handler.ts.
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+import { handle, type Deps, type Loaded } from "./handler.ts";
+
+const URL_ = Deno.env.get("SUPABASE_URL")!;
+const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
+const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const SECRET = Deno.env.get("WRAPUP_SECRET") ?? "";
+const admin = createClient(URL_, SERVICE, { auth: { persistSession: false } });
+const AI_URL = Deno.env.get("NOTES_AI_URL") ?? "https://api.a0.dev/ai/llm";
+const same = (a: string, b: string) => { if (!a || a.length !== b.length) return false; let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i); return r === 0; };
+
+const deps: Deps = {
+  isServer: (req) => { const key = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "") ?? ""; return (SECRET !== "" && same(req.headers.get("x-wrapup-secret") ?? "", SECRET)) || same(key, SERVICE); },
+  getUser: async (a) => { const { data } = await createClient(URL_, ANON, { global: { headers: { Authorization: a } }, auth: { persistSession: false } }).auth.getUser(); return data.user ? { id: data.user.id } : null; },
+  claim: async (limit, meetingId) => { const { data, error } = await admin.rpc("meeting_wrapup_claim", { p_limit: limit, p_meeting: meetingId }); if (error) throw error; return (data ?? []).map((r: { meeting_id: string }) => r.meeting_id); },
+  load: async (id): Promise<Loaded | null> => {
+    const { data: m } = await admin.from("meetings").select("meeting_id,title,kind,host_id,wrapup_posted_at,wrapup_emailed_at,starts_at,created_at").eq("meeting_id", id).maybeSingle();
+    if (!m) return null;
+    const [{ data: caps }, { data: notes }] = await Promise.all([
+      admin.from("meeting_captions").select("speaker_id,body,spoken_at").eq("meeting_id", id).gt("expires_at", new Date().toISOString()).order("caption_id").limit(3000),
+      admin.from("meeting_notes").select("body").eq("meeting_id", id).maybeSingle(),
+    ]);
+    const { data: adm } = await admin.from("meeting_admissions").select("user_id").eq("meeting_id", id).eq("status", "admitted");
+    const ids = [...new Set([...(caps ?? []).map((c: { speaker_id: string | null }) => c.speaker_id), ...(adm ?? []).map((a: { user_id: string }) => a.user_id)].filter(Boolean))] as string[];
+    const { data: profs } = ids.length ? await admin.from("profiles").select("id,first_name,last_name,email").in("id", ids) : { data: [] };
+    const nm = new Map((profs ?? []).map((p: { id: string; first_name: string | null; last_name: string | null; email: string | null }) => [p.id, [p.first_name, p.last_name].filter(Boolean).join(" ").trim() || p.email?.split("@")[0] || "Speaker"]));
+    return { host_id: m.host_id, title: m.title, kind: m.kind, notes: notes?.body ?? null, posted: !!m.wrapup_posted_at, emailed: !!m.wrapup_emailed_at,
+      attendees: (adm ?? []).map((a: { user_id: string }) => String(nm.get(a.user_id) ?? "Attendee")), date: String(m.starts_at ?? m.created_at ?? "").slice(0, 10),
+      lines: (caps ?? []).map((c: { speaker_id: string | null; body: string; spoken_at: string }) => ({ speaker: (c.speaker_id && nm.get(c.speaker_id)) || "Speaker", text: c.body, at: c.spoken_at })) };
+  },
+  complete: async (messages) => {
+    const r = await fetch(AI_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages }), signal: AbortSignal.timeout(45_000) });
+    if (!r.ok) throw new Error("ai_" + r.status);
+    return (await r.json())?.completion;
+  },
+  saveNotes: async (id, body) => { const { error } = await admin.from("meeting_notes").upsert({ meeting_id: id, body, made_by: null, made_at: new Date().toISOString(), source: "ai" }); if (error) throw error; },
+  postToForum: async (id, title, body) => {
+    const { data: ch } = await admin.from("board_forum_channels").select("channel_id").eq("slug", "general").maybeSingle();
+    if (!ch) throw new Error("no_channel");
+    const { error } = await admin.from("board_forum_posts").insert({ channel_id: ch.channel_id, kind: "meeting_summary", meeting_id: id, title: `Meeting notes: ${title}`.slice(0, 200), body });
+    if (error && error.code !== "23505") throw error;                                    // already posted is fine
+  },
+  emailSummary: async (id) => {
+    const r = await fetch(`${URL_}/functions/v1/send-email`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${SERVICE}`, apikey: ANON }, body: JSON.stringify({ kind: "meeting_summary", meeting_id: id }), signal: AbortSignal.timeout(60_000) });
+    const j = await r.json().catch(() => ({}));
+    return { sent: Number(j?.sent ?? 0), attendees: Number(j?.sent ?? 0) + (Array.isArray(j?.failed) ? j.failed.length : 0) };
+  },
+  finish: async (id, status, posted, emailed) => { await admin.rpc("meeting_wrapup_finish", { p_meeting: id, p_status: status, p_posted: posted, p_emailed: emailed }); },
+};
+Deno.serve((req) => handle(req, deps));

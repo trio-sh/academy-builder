@@ -3,7 +3,7 @@
  * raw mail; limits apply and every send is logged; what people typed is escaped; the invitation carries a calendar file.
  */
 import { describe, it, expect, vi } from "vitest";
-import { handle, LIMIT_PER_MEETING_PER_HOUR, LIMIT_PER_SENDER_PER_HOUR, type Deps, type LoadedMeeting, type Mail } from "../../supabase/functions/send-email/handler";
+import { handle, LIMIT_PER_MEETING_PER_HOUR, LIMIT_PER_SENDER_PER_HOUR, type Deps, type LoadedMeeting, type LoadedSummary, type Mail } from "../../supabase/functions/send-email/handler";
 import { renderMeetingMail, esc, whenText } from "../../supabase/functions/send-email/render";
 
 const ID = "3f2a1c9e-1b2d-4c3e-8f4a-5b6c7d8e9f01";
@@ -13,10 +13,11 @@ const meeting = (o: Partial<LoadedMeeting> = {}): LoadedMeeting => ({
   guests: [{ id: "g1", email: "ada@example.org", name: "Ada" }, { id: "g2", email: "bo@example.org", name: "Bo" }],
   mail: { kind: "admin_employer", title: "Hiring review", waiting_room: true, occurrences: [{ meeting_id: ID, starts_at: "2027-03-16T14:00:00Z", duration_minutes: 45, timezone: "Europe/London", series_index: 1 }] }, ...o,
 });
-function mk(o: Partial<Deps> & { m?: LoadedMeeting | null } = {}) {
+const summary = (o: Partial<LoadedSummary> = {}): LoadedSummary => ({ host_id: "host", title: "Board <b>review</b>", kind: "board", notes: "Summary\n- They agreed & moved on.", attendees: [{ id: "a", email: "ada@example.org", name: "Ada" }, { id: "b", email: "bo@example.org", name: "Bo" }], ...o });
+function mk(o: Partial<Deps> & { m?: LoadedMeeting | null; sm?: LoadedSummary | null } = {}) {
   const sent: Mail[] = []; const logs: any[] = [];
   const deps: Deps = {
-    getUser: async () => ({ id: "host" }), isServiceKey: (a) => a === "Bearer SERVICE", loadMeeting: async () => (o.m === undefined ? meeting() : o.m),
+    getUser: async () => ({ id: "host" }), isServiceKey: (a) => a === "Bearer SERVICE", loadMeeting: async () => (o.m === undefined ? meeting() : o.m), loadSummary: async () => (o.sm === undefined ? summary() : o.sm),
     sentSince: async () => 0, log: async (e) => { logs.push(e); }, send: async (m) => { sent.push(m); }, appUrl: "https://the3rdacademy.com", now: () => NOW, ...o,
   };
   return { deps, sent, logs };
@@ -127,4 +128,34 @@ describe("the words of the email", () => {
     expect(renderMeetingMail({ ...base, meeting: { ...base.meeting, waiting_room: false } }).html).not.toContain("waiting room");
   });
   it("has a plain-text version too", () => { const r = renderMeetingMail(base); expect(r.text).toContain("Hiring review"); expect(r.text).toContain(`/meet/${ID}`); expect(r.text).not.toContain("<"); });
+});
+
+
+describe("the notes of a meeting, sent to everyone who was in it", () => {
+  it("the server sends them to each attendee, once each, with the notes escaped, and logs each send", async () => {
+    const { deps, sent, logs } = mk(); const r = await out(await handle(req({ kind: "meeting_summary", meeting_id: ID }, "Bearer SERVICE"), deps));
+    expect(r.status).toBe(200); expect(r.body).toEqual({ sent: 2, failed: [], skipped: 0 });
+    expect(sent.map((m) => m.to)).toEqual(["ada@example.org", "bo@example.org"]);
+    expect(sent[0].subject).toMatch(/^Meeting notes: Board/); expect(sent[0].html).toContain("They agreed &amp; moved on."); expect(sent[0].html).not.toContain("<b>review</b>");
+    expect(sent[0].html).toContain(`/meet/${ID}`); expect(sent[0].attachments).toBeUndefined();
+    expect(logs.map((l) => [l.kind, l.sent_by, l.status])).toEqual([["meeting_summary", null, "sent"], ["meeting_summary", null, "sent"]]);
+  });
+  it("the host can send them again; no one else can; an ordinary person cannot have the server's power by asking", async () => {
+    const a = mk(); expect((await handle(req({ kind: "meeting_summary", meeting_id: ID }), a.deps)).status).toBe(200); expect(a.sent.length).toBe(2);
+    for (const uid of ["guest", "stranger"]) { const b = mk({ getUser: async () => ({ id: uid }) }); expect((await handle(req({ kind: "meeting_summary", meeting_id: ID }), b.deps)).status, uid).toBe(404); expect(b.sent).toEqual([]); }
+    const c = mk({ getUser: async () => null }); expect((await handle(req({ kind: "meeting_summary", meeting_id: ID }), c.deps)).status).toBe(401);
+    const d = mk(); expect((await handle(req({ kind: "meeting_summary", meeting_id: ID }, null), d.deps)).status).toBe(401);
+  });
+  it("says so when there are no notes yet, skips unusable addresses, and the host is held to the hourly limit", async () => {
+    expect((await handle(req({ kind: "meeting_summary", meeting_id: ID }, "Bearer SERVICE"), mk({ sm: summary({ notes: null }) }).deps)).status).toBe(422);
+    const x = mk({ sm: summary({ attendees: [{ id: "a", email: "ok@example.org", name: "Ok" }, { id: "b", email: null, name: "None" }, { id: "c", email: "x@t3a.test", name: "Fixture" }] }) });
+    expect((await out(await handle(req({ kind: "meeting_summary", meeting_id: ID }, "Bearer SERVICE"), x.deps))).body).toEqual({ sent: 1, failed: [], skipped: 2 });
+    const lim = mk({ sentSince: async () => LIMIT_PER_MEETING_PER_HOUR - 1 }); expect((await handle(req({ kind: "meeting_summary", meeting_id: ID }), lim.deps)).status).toBe(429);
+    expect((await handle(req({ kind: "meeting_summary", meeting_id: ID }, "Bearer SERVICE"), mk({ sentSince: async () => 9999 }).deps)).status).toBe(200);   // the server's own wrap-up is not rate limited
+    expect((await handle(req({ kind: "meeting_summary", meeting_id: ID }, "Bearer SERVICE"), mk({ sm: null }).deps)).status).toBe(404);
+  });
+  it("all failing is a 502 that names who could not be reached, without the mail server's words", async () => {
+    const { deps } = mk({ send: async () => { throw new Error("535 secret"); } }); const r = await out(await handle(req({ kind: "meeting_summary", meeting_id: ID }, "Bearer SERVICE"), deps));
+    expect(r.status).toBe(502); expect(r.body).toEqual({ sent: 0, failed: ["Ada", "Bo"], skipped: 0 }); expect(JSON.stringify(r.body)).not.toContain("535");
+  });
 });

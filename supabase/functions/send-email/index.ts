@@ -2,7 +2,7 @@
 // Port 465 uses implicit TLS, any other port STARTTLS. See handler.ts for what may be sent, and to whom.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
-import { handle, type Deps, type LoadedMeeting } from "./handler.ts";
+import { handle, type Deps, type LoadedMeeting, type LoadedSummary } from "./handler.ts";
 
 const URL_ = Deno.env.get("SUPABASE_URL")!;
 const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
@@ -32,6 +32,15 @@ const deps: Deps = {
     const byId = new Map((profs ?? []).map((p: { id: string }) => [p.id, p]));
     const guests = (mem ?? []).filter((r: { member_role: string }) => r.member_role === "guest").map((r: { user_id: string }) => { const p = byId.get(r.user_id) as { email: string | null; is_active: boolean; first_name: string | null; last_name: string | null } | undefined; return { id: r.user_id, email: p?.is_active === false ? null : p?.email ?? null, name: nameOf(p) }; });
     return { host_id: m.host_id, host_name: nameOf(byId.get(m.host_id) as never), status: m.status, guests, mail: { kind: m.kind, title: m.title, waiting_room: m.waiting_room, occurrences: occ ?? [] } };
+  },
+  loadSummary: async (id): Promise<LoadedSummary | null> => {
+    const { data: m } = await admin.from("meetings").select("meeting_id,kind,title,host_id").eq("meeting_id", id).maybeSingle();
+    if (!m) return null;
+    const [{ data: notes }, { data: adm }] = await Promise.all([admin.from("meeting_notes").select("body").eq("meeting_id", id).maybeSingle(), admin.from("meeting_admissions").select("user_id").eq("meeting_id", id).eq("status", "admitted")]);
+    const ids = (adm ?? []).map((r: { user_id: string }) => r.user_id);
+    const { data: profs } = ids.length ? await admin.from("profiles").select("id,email,first_name,last_name,is_active").in("id", ids) : { data: [] };
+    return { host_id: m.host_id, title: m.title, kind: m.kind, notes: notes?.body ?? null,
+      attendees: (profs ?? []).map((p: { id: string; email: string | null; first_name: string | null; last_name: string | null; is_active: boolean }) => ({ id: p.id, email: p.is_active === false ? null : p.email, name: nameOf(p) })) };
   },
   sentSince: async (sender, since, meetingId) => {
     let q = admin.from("app_email_log").select("id", { count: "exact", head: true }).eq("sent_by", sender).eq("status", "sent").gte("sent_at", since);
