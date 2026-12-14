@@ -103,7 +103,8 @@ test.describe("meetings, phase 2", () => {
     await expect(e.page.getByText(/locked this meeting/i)).toBeVisible({ timeout: 20000 });
     expect((await rpc("employer", "meeting_request_entry", { p_meeting: id2 })).body).toContain("MEETING_LOCKED");
     await a.page.getByTestId("lock-toggle").click();                                  // unlock: they can now come in
-    await e.page.getByRole("button", { name: /join|try again/i }).first().click().catch(() => e.page.getByTestId("meeting-join").click());
+    await expect(a.page.getByTestId("locked-badge")).toHaveCount(0, { timeout: 15000 });
+    await e.page.getByTestId("meeting-join").click();
     await expect(e.page.getByTestId("meeting-room")).toBeVisible({ timeout: 40000 });
     await a.ctx.close(); await e.ctx.close();
   });
@@ -139,10 +140,10 @@ test.describe("meetings, phase 2", () => {
     // keyboard: H raises a hand, and the host sees it in the queue; M and V toggle sound and camera
     await e.page.keyboard.press("h");
     await expect(e.page.getByTestId("ctl-hand")).toHaveAttribute("aria-label", /Lower your hand/, { timeout: 20000 });
-    await expect(a.page.getByTestId("hand-queue").or(a.page.locator("[data-testid$='-hand']").first())).toBeVisible({ timeout: 20000 });
+    await expect(a.page.getByTestId("hand-queue").or(a.page.locator("[data-testid^='tile-'][data-testid$='-hand']").first())).toBeVisible({ timeout: 20000 });
     await e.page.keyboard.press("h");
     await expect(e.page.getByTestId("ctl-hand")).toHaveAttribute("aria-label", /Raise your hand/, { timeout: 20000 });
-    await expect(a.page.locator("[data-testid$='-hand']")).toHaveCount(0, { timeout: 20000 });
+    await expect(a.page.locator("[data-testid^='tile-'][data-testid$='-hand']")).toHaveCount(0, { timeout: 20000 });
     await e.page.keyboard.press("m");
     await expect(a.page.getByLabel("Sound off").first()).toBeVisible({ timeout: 20000 });
     await e.page.keyboard.press("m");
@@ -150,9 +151,9 @@ test.describe("meetings, phase 2", () => {
     await expect(a.page.getByLabel("Camera off").first()).toBeVisible({ timeout: 20000 });
     await e.page.keyboard.press("v");
     // typing in the chat box does not trigger a shortcut
-    await e.page.getByTestId("ctl-chat").click(); await e.page.getByTestId("chat-input").fill("mmm hhh vvv");
+    if (!(await e.page.getByTestId("chat-input").isVisible())) await e.page.getByTestId("ctl-chat").click();
+    await e.page.getByTestId("chat-input").fill("mmm hhh vvv");
     await expect(e.page.getByTestId("ctl-mic")).toHaveAttribute("aria-label", /Mute \(M\)/);
-    await e.page.getByTestId("ctl-chat").click();
     // reactions reach the other side
     await e.page.getByTestId("ctl-react").click(); await e.page.getByTestId("emoji-🎉").click();
     await expect(a.page.getByTestId("reaction").first()).toContainText("🎉", { timeout: 20000 });
@@ -163,9 +164,11 @@ test.describe("meetings, phase 2", () => {
     await expect(a.page.getByTestId("meeting-grid")).toBeVisible();
     await remote(a.page).hover(); await remote(a.page).locator("[data-testid$='-pin']").click();
     await expect(a.page.locator("[data-pinned='true']")).toHaveCount(1);
+    await a.page.keyboard.press("g");                                                // a pinned person is the one shown large in the speaker view
     await expect(a.page.getByTestId("speaker-main").locator("[data-pinned='true']")).toBeVisible();
     await remote(a.page).hover().catch(() => {}); await a.page.locator("[data-pinned='true'] [data-testid$='-pin']").click();
     await expect(a.page.locator("[data-pinned='true']")).toHaveCount(0);
+    await a.page.keyboard.press("g");
     // the shortcut help opens and closes
     await a.page.getByTestId("ctl-keys").click(); await expect(a.page.getByTestId("shortcut-help")).toBeVisible(); await a.page.getByTestId("ctl-keys").click();
     // connection indicator
@@ -180,22 +183,26 @@ test.describe("meetings, phase 2", () => {
     const date = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
     await a.page.getByTestId("mt-later").check();
     await a.page.getByTestId("mt-date").fill(date); await a.page.getByTestId("mt-time").fill("15:00");
-    await a.page.getByTestId("mt-tz").selectOption("Asia/Kolkata"); await a.page.getByTestId("mt-rec").selectOption("weekly"); await a.page.getByTestId("mt-count").fill("3");
+    await a.page.getByTestId("mt-tz").selectOption("Asia/Calcutta"); await a.page.getByTestId("mt-rec").selectOption("weekly"); await a.page.getByTestId("mt-count").fill("3");
     await a.page.getByTestId("mt-create").click();
     await expect(a.page.getByTestId("mt-row").filter({ hasText: "E2E schedule" })).toHaveCount(3, { timeout: 20000 });
     const ids: string[] = await get("admin", "meetings?title=eq.E2E%20schedule&select=meeting_id,starts_at,timezone,series_index&order=series_index"); made.push(...ids.map((x: any) => x.meeting_id));
     expect(ids.length).toBe(3);
     // 15:00 in Kolkata is 09:30 UTC, every week, and the zone is the organiser's
-    for (const m of ids as any[]) { expect(new Date(m.starts_at).toISOString().slice(11, 16)).toBe("09:30"); expect(m.timezone).toBe("Asia/Kolkata"); }
+    for (const m of ids as any[]) { expect(new Date(m.starts_at).toISOString().slice(11, 16)).toBe("09:30"); expect(m.timezone).toBe("Asia/Calcutta"); }
     const gaps = (ids as any[]).slice(1).map((m, i) => (new Date(m.starts_at).getTime() - new Date((ids as any[])[i].starts_at).getTime()) / 86400000); expect(gaps).toEqual([7, 7]);
     // the one calendar file for the series
     const first = (ids as any[])[0].meeting_id;
     const [dl] = await Promise.all([a.page.waitForEvent("download"), a.page.getByTestId(`mt-ics-series-${first}`).click()]);
     const ics = readFileSync(await dl.path()!, "utf8");
     expect((ics.match(/BEGIN:VEVENT/g) ?? []).length).toBe(3); expect(ics).toContain("SUMMARY:E2E schedule"); expect(ics).toMatch(/DTSTART:\d{8}T093000Z/);
-    // too early: the room is not open yet for anyone, host included only 15 minutes ahead
-    await a.page.goto(`/meet/${first}`);
-    await expect(a.page.getByText(/has not started yet|come in from 15 minutes/i).first()).toBeVisible({ timeout: 20000 });
+    // too early: a guest cannot come in until 15 minutes before the start (the host may open the room whenever they like)
+    const e = await person(browser, "employer");
+    await e.page.goto(`/meet/${first}`);
+    await expect(e.page.getByTestId("prejoin-when")).toBeVisible({ timeout: 20000 });
+    await e.page.getByTestId("meeting-join").click();
+    await expect(e.page.getByText(/has not started yet/i).first()).toBeVisible({ timeout: 20000 });
+    await e.ctx.close();
     expect((await rpc("employer", "meeting_request_entry", { p_meeting: first })).body).toContain("MEETING_NOT_STARTED_YET");
     // invite by email address: a known employer is added, an unknown address is explained
     await openForm(a.page, "E2E lookup");

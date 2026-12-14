@@ -24,6 +24,7 @@ export interface SessionOptions {
   local: MediaStream | null;
 }
 
+export const GRACE_MS = 4000;
 class PeerLink {
   readonly pc: RTCPeerConnection;
   private makingOffer = false; private ignoreOffer = false; private readonly polite: boolean;
@@ -34,14 +35,28 @@ class PeerLink {
     this.pc.onconnectionstatechange = () => s.onConnection(peerId, this.pc.connectionState);
     this.pc.oniceconnectionstatechange = () => { if (this.pc.iceConnectionState === "failed") this.pc.restartIce(); };
     this.pc.onicecandidate = (e) => { if (e.candidate) s.signal({ from: s.me.id, sid: s.sid, at: s.joinedAtMs, to: peerId, candidate: e.candidate.toJSON() }); };
-    this.pc.onnegotiationneeded = async () => {
-      try { this.makingOffer = true; await this.pc.setLocalDescription(); s.signal({ from: s.me.id, sid: s.sid, at: s.joinedAtMs, to: peerId, description: this.pc.localDescription!.toJSON() }); }
-      catch { /* the next negotiation will try again */ } finally { this.makingOffer = false; }
+    // Both sides offering at the same moment makes a collision that browsers sometimes cannot recover from (the connection never starts). So the side that yields on a collision waits to be offered to,
+    // and only offers itself if nothing has come after a few seconds; every later change is offered at once.
+    this.pc.onnegotiationneeded = () => {
+      if (this.polite && !this.pc.remoteDescription && !this.graceOver) {
+        if (!this.graceTimer) this.graceTimer = setTimeout(() => { this.graceOver = true; this.graceTimer = null; if (!this.pc.remoteDescription) void this.offer(); }, GRACE_MS);
+        return;
+      }
+      void this.offer();
     };
     if (local && local.getTracks().length) for (const t of local.getTracks()) this.pc.addTrack(t, local);
     else { this.pc.addTransceiver("audio", { direction: "recvonly" }); this.pc.addTransceiver("video", { direction: "recvonly" }); }
   }
-  async handle(sig: Signal) {
+  private graceTimer: ReturnType<typeof setTimeout> | null = null; private graceOver = false;
+  private async offer() {
+    try { this.makingOffer = true; await this.pc.setLocalDescription(); this.s.signal({ from: this.s.me.id, sid: this.s.sid, at: this.s.joinedAtMs, to: this.peerId, description: this.pc.localDescription!.toJSON() }); }
+    catch { /* the next negotiation will try again */ } finally { this.makingOffer = false; }
+  }
+  /** messages from this person are handled one at a time, in the order they came: a candidate for a connection must not race the offer it belongs to */
+  private queue: Promise<void> = Promise.resolve();
+  private early: RTCIceCandidateInit[] = [];
+  handle(sig: Signal): Promise<void> { this.queue = this.queue.then(() => this.process(sig)); return this.queue; }
+  private async process(sig: Signal) {
     const { description, candidate } = sig;
     try {
       if (description) {
@@ -49,9 +64,12 @@ class PeerLink {
         this.ignoreOffer = !this.polite && collision;
         if (this.ignoreOffer) return;
         await this.pc.setRemoteDescription(description);
+        for (const c of this.early.splice(0)) { try { await this.pc.addIceCandidate(c); } catch { /* one candidate that does not fit is not the call */ } }
         if (description.type === "offer") { await this.pc.setLocalDescription(); this.s.signal({ from: this.s.me.id, sid: this.s.sid, at: this.s.joinedAtMs, to: this.peerId, description: this.pc.localDescription!.toJSON() }); }
       } else if (candidate) {
-        try { await this.pc.addIceCandidate(candidate); } catch (e) { if (!this.ignoreOffer) throw e; }
+        if (this.ignoreOffer) return;
+        if (!this.pc.remoteDescription) { if (this.early.length < 64) this.early.push(candidate); return; }     // their offer has not been taken yet: hold it
+        try { await this.pc.addIceCandidate(candidate); } catch { /* a late candidate for a connection that has moved on */ }
       }
     } catch { /* a bad or late message from one person must not stop the call */ }
   }
@@ -79,7 +97,7 @@ class PeerLink {
     const sender = this.pc.getSenders().find((x) => x.track?.kind === "video") ?? this.pc.getTransceivers().find((t) => t.receiver.track.kind === "video")?.sender;
     if (sender) await sender.replaceTrack(track);
   }
-  close() { this.pc.ontrack = this.pc.onicecandidate = this.pc.onnegotiationneeded = this.pc.onconnectionstatechange = null; this.pc.close(); }
+  close() { if (this.graceTimer) clearTimeout(this.graceTimer); this.pc.ontrack = this.pc.onicecandidate = this.pc.onnegotiationneeded = this.pc.onconnectionstatechange = null; this.pc.close(); }
 }
 
 export class MeetingSession {
@@ -144,7 +162,7 @@ export class MeetingSession {
     for (const p of present) {
       const known = this.currentSid.get(p.userId);
       if (!known || p.joinedAt >= known.at) this.currentSid.set(p.userId, { sid: p.sid, at: p.joinedAt });
-      this.ensure(p.userId, p.sid, p.name);
+      this.ensure(p.userId, this.currentSid.get(p.userId)!.sid, p.name);       // the live connection, which a message may know of before the channel's list does
       const st = this.peers.get(p.userId)!; st.name = p.name; st.muted = p.muted; st.cameraOff = p.cameraOff; st.sharing = p.sharing;
     }
     for (const id of [...this.links.keys()]) if (!ids.has(id)) { this.drop(id); this.currentSid.delete(id); }
