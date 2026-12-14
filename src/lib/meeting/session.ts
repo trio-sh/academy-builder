@@ -11,8 +11,12 @@ import { isReaction, type Reaction } from "./layout";
 
 /** make sure the realtime connection speaks as the signed-in person before a channel is opened (otherwise it can still be using the public key, and the channel rules, which are about people, let nobody in) */
 export async function ensureRealtimeAuth(client: SupabaseClient) {
-  const { data } = await client.auth.getSession();
-  if (data.session?.access_token) client.realtime.setAuth(data.session.access_token);
+  try {
+    const { data } = await client.auth.getSession();
+    if (data.session?.access_token) client.realtime.setAuth(data.session.access_token);
+  } catch {
+    await client.realtime.setAuth();           // a guest's client carries its own pass instead of a session
+  }
 }
 
 export interface PeerState { userId: string; name: string; stream: MediaStream | null; connection: RTCPeerConnectionState | "new"; muted: boolean; cameraOff: boolean; sharing: boolean; quality: Quality }

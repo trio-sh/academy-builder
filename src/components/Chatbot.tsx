@@ -1370,7 +1370,7 @@ export function Chatbot() {
   // Also hide on profile pages to prevent blocking UI elements (like the plus icon)
   if (location.pathname.endsWith("/agent") || location.pathname.endsWith("/profile")) return null;
   // a call or the meeting list: the floating helper would sit over the call controls
-  if (location.pathname === "/meetings" || location.pathname.startsWith("/meet/")) return null;
+  if (location.pathname === "/meetings" || location.pathname.startsWith("/meet/") || location.pathname.startsWith("/join/")) return null;
   // Print pages (e.g. /print/ber/:id) are standalone records intended to be
   // read or printed to PDF. The editorial-desk sticker overlays the body
   // and would print into the record. Also hide on the Mentor Cockpit's

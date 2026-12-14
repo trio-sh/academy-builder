@@ -1,20 +1,22 @@
 /** Small rules the meeting screens and the call itself share. Kept apart from the browser pieces so they are tested as plain code. */
-export type MeetingKind = "board" | "mentor_candidate" | "admin_employer";
+export type MeetingKind = "board" | "mentor_candidate" | "admin_employer" | "open";
 
 export const KIND_LABEL: Record<MeetingKind, string> = {
   board: "Board meeting",
   mentor_candidate: "Mentor and candidate",
   admin_employer: "Administration and employers",
+  open: "Meeting with guests (link)",
 };
 export const KIND_HELP: Record<MeetingKind, string> = {
   board: "Administrators only.",
   mentor_candidate: "One mentor and one candidate with an active assignment.",
   admin_employer: "An administrator with the employers they invite.",
+  open: "Anyone you send the link to can join, without an account. You let each person in from a waiting room.",
 };
 
 /** which kinds a person may start, by their profile role (the database enforces the same; this only decides what the screen offers) */
 export function kindsFor(role: string | null | undefined): MeetingKind[] {
-  if (role === "admin") return ["board", "admin_employer"];
+  if (role === "admin") return ["board", "admin_employer", "open"];
   if (role === "mentor" || role === "candidate") return ["mentor_candidate"];
   return [];
 }
@@ -52,6 +54,10 @@ export function explain(message: string): string {
   const words: Record<string, string> = {
     MEETING_INVITEE_NOT_ALLOWED: "One of the people you chose cannot be invited to this kind of meeting.",
     MEETING_NEEDS_SOMEONE_TO_MEET: "Choose at least one person to meet.",
+    MEETING_LINK_NOT_ALLOWED: "Guest links are only for meetings started as a meeting with guests.",
+    MEETING_LINK_INVALID: "This link is not valid any more.",
+    MEETING_FULL: "This meeting is full.",
+    MEETING_GUEST_RATE: "Too many people have tried to join just now. Try again in a minute.",
     MEETING_TOO_MANY_PEOPLE: "A meeting can have you and up to eleven others.",
     MEETING_MENTOR_CANDIDATE_IS_ONE_TO_ONE: "A mentor and candidate meeting is between two people.",
     MEETING_TITLE_INVALID: "Give the meeting a title of up to 120 characters.",

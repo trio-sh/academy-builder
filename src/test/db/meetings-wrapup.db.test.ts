@@ -25,7 +25,7 @@ beforeAll(async () => {
     create table if not exists realtime.messages (id uuid default gen_random_uuid(), topic text, extension text, payload jsonb, event text, private boolean default true);
     create or replace function realtime.topic() returns text language sql stable as $$ select nullif(current_setting('realtime.topic', true), '') $$;
     alter table realtime.messages enable row level security; grant usage on schema realtime to authenticated; grant select, insert on realtime.messages to authenticated;`);
-  for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
+  for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum", "20270265000000_meetings_guest_links"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
   ADM = await mkParticipant(c, tag(), "admin"); ADM2 = await mkParticipant(c, tag(), "admin"); EMP = await mkParticipant(c, tag(), "employer");
   MENT = await mkParticipant(c, tag(), "mentor"); CAND = await mkParticipant(c, tag()); STRANGER = await mkParticipant(c, tag());
   const mp = (await run(c, `insert into mentor_profiles(profile_id) values ('${MENT}') returning id`))[0].id;
@@ -56,7 +56,7 @@ describe("the wrap-up", () => {
     const a = await ended(), b = await ended();
     expect(await claimed(5, a)).toEqual([a]); expect((await status(a)).s).toBe("working"); expect((await status(a)).t).toBe(1);
     expect(await claimed(5, a)).toEqual([]);
-    expect(await claimed(20)).toContain(b); expect(await claimed(20)).not.toContain(b);
+    expect(await claimed(5, b)).toEqual([b]); expect(await claimed(5, b)).toEqual([]);
     expect((await call(ADM, "meeting_wrapup_claim")).msg).toMatch(/permission denied/);
     expect((await as(null, `select * from public.meeting_wrapup_claim()`, "anon")).msg).toMatch(/permission denied/);
   });
@@ -68,7 +68,7 @@ describe("the wrap-up", () => {
     expect((await asService(c, `select public.meeting_wrapup_finish('${a}', 'done', true, true)`)).msg).toBe("ok");
     expect((await status(a)).s).toBe("done");
     const r = (await c.query(`select wrapup_posted_at is not null p, wrapup_emailed_at is not null e from public.meetings where meeting_id='${a}'`)).rows[0]; expect(r).toEqual({ p: true, e: true });
-    expect(await claimed(20)).not.toContain(a);                                      // done is done
+    expect(await claimed(5, a)).toEqual([]);                                      // done is done
     expect((await call(ADM, "meeting_wrapup_finish", a, "failed")).msg).toMatch(/permission denied/);
   });
   it("a failure is tried again after five minutes, up to three times; a claim that was never finished is taken again after fifteen minutes", async () => {

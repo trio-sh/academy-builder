@@ -9,7 +9,11 @@ const TOKEN = Deno.env.get("CF_TURN_API_TOKEN") ?? "";
 const as = (authorization: string) => createClient(URL_, ANON, { global: { headers: { Authorization: authorization } }, auth: { persistSession: false } });
 
 Deno.serve((req) => handle(req, {
-  getUser: async (a) => { const { data } = await as(a).auth.getUser(); return data.user ? { id: data.user.id } : null; },
+  getUser: async (a) => {
+    const { data } = await as(a).auth.getUser(); if (data.user) return { id: data.user.id };
+    // a guest's pass is not an account's: read who it names; the database check below is what proves it (it verifies the pass itself and answers only for this guest)
+    try { const p = JSON.parse(atob(a.replace(/^Bearer\s+/i, "").split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))); return p?.role === "meeting_guest" && typeof p.sub === "string" ? { id: p.sub } : null; } catch { return null; }
+  },
   canJoin: async (a, meetingId) => { const { data, error } = await as(a).rpc("meeting_can_join", { p_meeting: meetingId }); return !error && data === true; },
   mint: async (ttl) => {
     if (!KEY_ID || !TOKEN) return { ok: false };

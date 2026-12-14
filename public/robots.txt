@@ -1,8 +1,16 @@
 User-agent: Googlebot
 Allow: /
+Disallow: /join/
+Disallow: /meet/
+Disallow: /meetings
+Disallow: /board-forum
 
 User-agent: Bingbot
 Allow: /
+Disallow: /join/
+Disallow: /meet/
+Disallow: /meetings
+Disallow: /board-forum
 
 User-agent: Twitterbot
 Allow: /
@@ -16,5 +24,9 @@ Disallow: /dashboard/
 Disallow: /auth/
 Disallow: /print/
 Disallow: /test-chat
+Disallow: /join/
+Disallow: /meet/
+Disallow: /meetings
+Disallow: /board-forum
 
 Sitemap: https://the3rdacademy.com/sitemap.xml

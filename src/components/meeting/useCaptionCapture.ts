@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Listener, speechCtor, splitForSend, type ListenState } from "@/lib/meeting/captions";
-import { db } from "./useMeetingState";
+import { useMeetingClient } from "./MeetingClientContext";
 
 /** takes this person's own words down while `enabled`: the browser's recogniser listens, each finished phrase is sent to the database, which writes it under the signed-in person's name */
 export function useCaptionCapture(meetingId: string, enabled: boolean) {
+  const { db } = useMeetingClient();
   const [interim, setInterim] = useState(""); const [state, setState] = useState<ListenState>("idle");
   const queue = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
@@ -15,6 +16,6 @@ export function useCaptionCapture(meetingId: string, enabled: boolean) {
     });
     l.start();
     return () => l.stop();
-  }, [enabled, meetingId]);
+  }, [enabled, meetingId, db]);
   return { interim, state };
 }

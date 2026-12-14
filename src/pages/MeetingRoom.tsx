@@ -2,17 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard, Captions, FileText } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/contexts/AuthContext";
+import { useMeetingClient } from "@/components/meeting/MeetingClientContext";
+import { GuestLinkControls } from "@/components/meeting/GuestLinkControls";
 import { VideoTile } from "@/components/meeting/VideoTile";
 import { PreJoin, type PreJoinResult } from "@/components/meeting/PreJoin";
-import { useMeetingState, db } from "@/components/meeting/useMeetingState";
+import { useMeetingState } from "@/components/meeting/useMeetingState";
 import { useActiveSpeaker } from "@/components/meeting/useActiveSpeaker";
 import { TranscriptPanel, toLines } from "@/components/meeting/TranscriptPanel";
 import { useCaptionCapture } from "@/components/meeting/useCaptionCapture";
 import { shouldListen, speechCtor, transcriptState, transcriptText } from "@/lib/meeting/captions";
 import { MeetingSession, ensureRealtimeAuth, fetchIceServers } from "@/lib/meeting/session";
-import { KIND_LABEL, MEETING_ID, displayName, explain, meetingLink } from "@/lib/meeting/logic";
+import { KIND_LABEL, MEETING_ID, explain, meetingLink } from "@/lib/meeting/logic";
 import { QUALITY_LABEL } from "@/lib/meeting/quality";
 import { SHORTCUTS, actionFor } from "@/lib/meeting/shortcuts";
 import { REACTIONS, arrange, galleryColumns, type Reaction, type View } from "@/lib/meeting/layout";
@@ -23,10 +23,8 @@ type Flow = "prejoin" | "entering" | "waiting" | "joining" | "live" | "left";
 
 export default function MeetingRoom() {
   const { id = "" } = useParams();
-  const { user, profile } = useAuth();
-  const myId = user?.id ?? "";
-  const myName = displayName(profile as any);
-  const myRole = (profile as { role?: string } | null)?.role;
+  const { client: supabase, db, myId, myName, isGuest, role: myRole } = useMeetingClient();
+  const home = isGuest ? "/" : "/meetings";
   const valid = MEETING_ID.test(id);
   const st = useMeetingState(id, myId, valid && !!myId);
   const { meeting, members, admissions, hands, hostMuted, captions, consents, notes, nameOf } = st;
@@ -186,20 +184,20 @@ export default function MeetingRoom() {
   const waitingList = members.filter((m) => admissions.get(m.user_id) === "waiting");
 
   // ---- screens before and after the call
-  if (!valid || (st.loaded && !meeting)) return <Centered title="This meeting is not available"><p>It may not exist, or you may not be invited. Ask the person who started it to invite you.</p><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
+  if (!valid || (st.loaded && !meeting)) return <Centered title="This meeting is not available"><p>It may not exist, or you may not be invited. Ask the person who started it to invite you.</p><Link className="underline" to={home}>Your meetings</Link></Centered>;
   if (!st.loaded || !meeting) return <Centered>Opening the meeting…</Centered>;
-  if (mine === "removed") return <Centered title="You were removed from this meeting"><p>The host removed you, so you cannot come back in.</p><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
-  if (mine === "denied") return <Centered title="The host did not let you in"><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
+  if (mine === "removed") return <Centered title="You were removed from this meeting"><p>The host removed you, so you cannot come back in.</p><Link className="underline" to={home}>Your meetings</Link></Centered>;
+  if (mine === "denied") return <Centered title="The host did not let you in"><Link className="underline" to={home}>Your meetings</Link></Centered>;
   if (ended) return (
     <Centered title="This meeting has ended">
       {meeting.transcribe && !notes && (meeting.wrapup_status === "pending" || meeting.wrapup_status === "working") && <p data-testid="wrapup-working" className="text-sm text-slate-300">The notes are being made. This page updates by itself.</p>}
       {meeting.wrapup_status === "failed" && !notes && <p data-testid="wrapup-failed" className="text-sm text-amber-200">The notes could not be made yet. They will be tried again shortly{isHost ? ", or you can make them yourself below" : ""}.</p>}
       {meeting.wrapup_posted_at && <p data-testid="wrapup-posted" className="text-sm text-slate-300">The notes were posted to the Board forum.{myRole === "admin" && <> <Link className="underline" to="/board-forum">Open the forum</Link></>}</p>}
       {isHost && notes && <button data-testid="notes-email" className="rounded bg-slate-700 px-3 py-1 text-xs" onClick={emailNotes}>{meeting.wrapup_emailed_at ? "Email the notes to the attendees again" : "Email the notes to the attendees"}</button>}
-      {(lines.length > 0 || notes) && <div className="w-full max-w-2xl rounded bg-white p-1 text-left text-slate-900" data-testid="ended-transcript"><TranscriptPanel tone="light" lines={lines} notes={notes} isHost={isHost} busy={makingNotes} onMakeNotes={makeNotes} onDelete={deleteTranscript} onDownload={download} empty="" /></div>}
-      <Link className="underline" to="/meetings">Your meetings</Link>
+      {!isGuest && (lines.length > 0 || notes) && <div className="w-full max-w-2xl rounded bg-white p-1 text-left text-slate-900" data-testid="ended-transcript"><TranscriptPanel tone="light" lines={lines} notes={notes} isHost={isHost} busy={makingNotes} onMakeNotes={makeNotes} onDelete={deleteTranscript} onDownload={download} empty="" /></div>}
+      <Link className="underline" to={home}>Your meetings</Link>
     </Centered>);
-  if (flow === "left") return <Centered title="You left the meeting"><div className="flex gap-4"><button className="underline" onClick={() => { setFlow("prejoin"); }}>Rejoin</button><Link className="underline" to="/meetings">Your meetings</Link></div></Centered>;
+  if (flow === "left") return <Centered title="You left the meeting"><div className="flex gap-4"><button className="underline" onClick={() => { setFlow("prejoin"); }}>Rejoin</button><Link className="underline" to={home}>Your meetings</Link></div></Centered>;
   if (flow === "waiting") return (
     <Centered title={meeting.title}>
       <p data-testid="waiting-room" className="text-lg">Waiting for the host to let you in…</p>
@@ -231,7 +229,7 @@ export default function MeetingRoom() {
         <span className="font-semibold">{meeting.title}</span><span className="text-slate-400">{KIND_LABEL[meeting.kind]}</span>
         {meeting.locked && <span data-testid="locked-badge" className="flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-xs text-amber-200"><Lock className="h-3 w-3" />Locked</span>}
         <span data-testid="quality" data-level={overall} title={QUALITY_LABEL[overall]} className="flex items-center gap-1.5 text-xs text-slate-300"><span className={`h-2 w-2 rounded-full ${overall === "good" ? "bg-emerald-400" : overall === "fair" ? "bg-yellow-400" : overall === "poor" ? "bg-orange-500" : "bg-red-500"}`} />{QUALITY_LABEL[overall]}</span>
-        <button className="ml-auto flex items-center gap-1 text-slate-300 hover:text-white" onClick={() => { void navigator.clipboard?.writeText(meetingLink(window.location.origin, id)); toast("Link copied"); }}><Copy className="h-4 w-4" />Copy link</button>
+        {!isGuest && <button className="ml-auto flex items-center gap-1 text-slate-300 hover:text-white" onClick={() => { void navigator.clipboard?.writeText(meetingLink(window.location.origin, id)); toast("Link copied"); }}><Copy className="h-4 w-4" />Copy link</button>}
       </header>
       {note && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="meeting-note">{note}</p>}
       {!relay && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="meeting-no-relay">The relay service did not answer, so the call may not connect on strict networks.</p>}
@@ -277,6 +275,7 @@ export default function MeetingRoom() {
               <TranscriptPanel lines={lines} notes={notes} isHost={isHost} busy={makingNotes} onMakeNotes={makeNotes} onDelete={deleteTranscript} onDownload={download} empty={meeting.transcribe ? "Nothing said yet." : "The transcript is off. The host can turn it on from the People panel."} />
             ) : panel === "people" ? (
               <div className="flex-1 space-y-3 overflow-y-auto p-3 text-sm">
+                {isHost && meeting.kind === "open" && <GuestLinkControls meetingId={id} />}
                 {isHost && (
                   <div className="flex flex-wrap gap-2 border-b border-white/10 pb-3">
                     <button data-testid="mute-all" className="rounded bg-slate-700 px-2 py-1 text-xs" onClick={async () => { const n = await call("meeting_mute_all", {}); if (typeof n === "number") toast(`${n} muted`); }}>Mute everyone</button>
@@ -336,7 +335,7 @@ export default function MeetingRoom() {
         <Ctl testId="ctl-fullscreen" label={fullscreen ? "Exit full screen (F)" : "Full screen (F)"} off={false} active={fullscreen} onClick={toggleFullscreen}>{fullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}</Ctl>
         <Ctl testId="ctl-chat" label="Chat" off={false} active={panel === "chat"} onClick={() => setPanel(panel === "chat" ? null : "chat")}><span className="relative"><MessageSquare className="h-5 w-5" />{unread > 0 && panel !== "chat" && <span data-testid="chat-unread" className="absolute -right-2 -top-2 rounded-full bg-red-500 px-1 text-[10px]">{unread}</span>}</span></Ctl>
         <Ctl testId="ctl-cc" label={showCc ? "Hide captions" : "Show captions"} off={false} active={showCc && tstate.active} onClick={() => setShowCc((v) => !v)}><Captions className="h-5 w-5" /></Ctl>
-        <Ctl testId="ctl-transcript" label="Transcript and notes" off={false} active={panel === "transcript"} onClick={() => setPanel(panel === "transcript" ? null : "transcript")}><FileText className="h-5 w-5" /></Ctl>
+        {!isGuest && <Ctl testId="ctl-transcript" label="Transcript and notes" off={false} active={panel === "transcript"} onClick={() => setPanel(panel === "transcript" ? null : "transcript")}><FileText className="h-5 w-5" /></Ctl>}
         <Ctl testId="ctl-people" label="People" off={false} active={panel === "people"} onClick={() => setPanel(panel === "people" ? null : "people")}><span className="relative"><Users className="h-5 w-5" />{isHost && waitingList.length > 0 && <span data-testid="waiting-count" className="absolute -right-2 -top-2 rounded-full bg-amber-500 px-1 text-[10px] text-black">{waitingList.length}</span>}</span></Ctl>
         <Ctl testId="ctl-keys" label="Keyboard shortcuts" off={false} active={showKeys} onClick={() => setShowKeys((v) => !v)}><Keyboard className="h-5 w-5" /></Ctl>
         <button data-testid="ctl-leave" onClick={leave} className="ml-2 flex items-center gap-2 rounded bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600"><PhoneOff className="h-4 w-4" />Leave</button>
