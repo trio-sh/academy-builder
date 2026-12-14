@@ -1,0 +1,19 @@
+{
+  "at": "2026-12-14T17:21:31.130Z",
+  "project": "tnjyywtulpdyackmwnca",
+  "email": "tony@the3rdacademy.com",
+  "action": "grant",
+  "account_existed": false,
+  "environment": "pilot_active",
+  "account_created": true,
+  "before": null,
+  "after": {
+    "profile_role": "admin",
+    "is_active": true,
+    "roles": [
+      "oversight_administrator"
+    ]
+  },
+  "is_admin_as_person": true,
+  "reset_email_requested": 200
+}
