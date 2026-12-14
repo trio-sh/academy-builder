@@ -147,6 +147,16 @@ export default defineConfig({
     },
     // the public home page: no sign-in, no fixtures
     { name: "public-tests", testMatch: /home-.*\.spec\.ts/, use: { ...sharedUse } },
+    // live calls: two signed-in browsers with fake cameras and microphones, one per person (each test opens its own contexts from the saved sign-ins)
+    {
+      name: "meeting-tests",
+      testMatch: /meetings-.*\.spec\.ts/,
+      use: {
+        ...sharedUse,
+        launchOptions: { ...sharedUse.launchOptions, args: [...(sharedUse.launchOptions.args ?? []), "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--auto-select-desktop-capture-source=Entire screen"] },
+      },
+      dependencies: ["setup"],
+    },
     // the live dual-role accounts (CR-340); present only when the account script's credentials file is named
     ...(process.env.DUAL_CREDS ? [{ name: "dual-role-tests", testMatch: /dual-role-desks\.spec\.ts/, use: { ...sharedUse } }] : []),
   ],

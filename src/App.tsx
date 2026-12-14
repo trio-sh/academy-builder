@@ -6,6 +6,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 import { applyMeta } from "./lib/seo";
 import SiteContentEngine from "./components/siteContent/SiteContentEngine";
+import Meetings from "./pages/Meetings";
+import MeetingRoom from "./pages/MeetingRoom";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ProtectedRoute, PublicOnlyRoute } from "@/components/ProtectedRoute";
 
@@ -145,6 +147,10 @@ const App = () => (
                 </PublicOnlyRoute>
               }
             />
+
+            {/* Meetings: any signed-in person; who may be in a given meeting is decided by the database */}
+            <Route path="/meetings" element={<ProtectedRoute><Meetings /></ProtectedRoute>} />
+            <Route path="/meet/:id" element={<ProtectedRoute><MeetingRoom /></ProtectedRoute>} />
 
             {/* Protected dashboard routes */}
             <Route

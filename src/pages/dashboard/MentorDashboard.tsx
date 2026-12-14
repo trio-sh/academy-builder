@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, createContext, useContext } from "react";
+import { Video as MeetingsIcon } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Link, Routes, Route, useLocation, useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
@@ -800,6 +801,7 @@ const itemVariants = {
 
 const navItems = [
   { name: "Overview", href: "/dashboard/mentor", icon: TrendingUp },
+  { name: "Meetings", href: "/meetings", icon: MeetingsIcon },
   { name: "My Assignments", href: "/dashboard/mentor/mentees", icon: Users },
   { name: "Observations", href: "/dashboard/mentor/observations", icon: ClipboardCheck },
   { name: "Determinations", href: "/dashboard/mentor/determinations", icon: FileCheck },

@@ -1,0 +1,188 @@
+/**
+ * A live call. Everyone in a meeting is connected to everyone else directly (up to six people), through the relay servers when a network will not allow a direct path.
+ * The two sides find each other and trade connection details on a private realtime channel named meeting:<id>; that channel only lets members of an open meeting in (database policy),
+ * so a person who is not invited cannot join the call or hear its signalling. Who is on the call comes from the channel's presence.
+ * Connection set-up follows the "perfect negotiation" pattern, so two people joining at the same moment do not deadlock.
+ */
+import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
+import { isPolite, peersFromPresence, type PresenceMeta } from "./logic";
+
+/** make sure the realtime connection speaks as the signed-in person before a channel is opened (otherwise it can still be using the public key, and the channel rules, which are about people, let nobody in) */
+export async function ensureRealtimeAuth(client: SupabaseClient) {
+  const { data } = await client.auth.getSession();
+  if (data.session?.access_token) client.realtime.setAuth(data.session.access_token);
+}
+
+export interface PeerState { userId: string; name: string; stream: MediaStream | null; connection: RTCPeerConnectionState | "new"; muted: boolean; cameraOff: boolean; sharing: boolean }
+interface Signal { from: string; to: string; /** the sender's join id */ sid?: string; description?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }
+
+export interface SessionOptions {
+  client: SupabaseClient; meetingId: string; me: { id: string; name: string }; iceServers: RTCIceServer[];
+  /** the person's camera and microphone, or null to take part without sending anything */
+  local: MediaStream | null;
+}
+
+class PeerLink {
+  readonly pc: RTCPeerConnection;
+  private makingOffer = false; private ignoreOffer = false; private readonly polite: boolean;
+  constructor(private s: MeetingSession, readonly peerId: string, readonly peerSid: string, iceServers: RTCIceServer[], local: MediaStream | null) {
+    this.polite = isPolite(s.me.id, peerId);
+    this.pc = new RTCPeerConnection({ iceServers });
+    this.pc.ontrack = (e) => s.onRemoteTrack(peerId, e.streams[0] ?? new MediaStream([e.track]));
+    this.pc.onconnectionstatechange = () => s.onConnection(peerId, this.pc.connectionState);
+    this.pc.oniceconnectionstatechange = () => { if (this.pc.iceConnectionState === "failed") this.pc.restartIce(); };
+    this.pc.onicecandidate = (e) => { if (e.candidate) s.signal({ from: s.me.id, sid: s.sid, to: peerId, candidate: e.candidate.toJSON() }); };
+    this.pc.onnegotiationneeded = async () => {
+      try { this.makingOffer = true; await this.pc.setLocalDescription(); s.signal({ from: s.me.id, sid: s.sid, to: peerId, description: this.pc.localDescription!.toJSON() }); }
+      catch { /* the next negotiation will try again */ } finally { this.makingOffer = false; }
+    };
+    if (local && local.getTracks().length) for (const t of local.getTracks()) this.pc.addTrack(t, local);
+    else { this.pc.addTransceiver("audio", { direction: "recvonly" }); this.pc.addTransceiver("video", { direction: "recvonly" }); }
+  }
+  async handle(sig: Signal) {
+    const { description, candidate } = sig;
+    try {
+      if (description) {
+        const collision = description.type === "offer" && (this.makingOffer || this.pc.signalingState !== "stable");
+        this.ignoreOffer = !this.polite && collision;
+        if (this.ignoreOffer) return;
+        await this.pc.setRemoteDescription(description);
+        if (description.type === "offer") { await this.pc.setLocalDescription(); this.s.signal({ from: this.s.me.id, sid: this.s.sid, to: this.peerId, description: this.pc.localDescription!.toJSON() }); }
+      } else if (candidate) {
+        try { await this.pc.addIceCandidate(candidate); } catch (e) { if (!this.ignoreOffer) throw e; }
+      }
+    } catch { /* a bad or late message from one person must not stop the call */ }
+  }
+  /** send this track instead of the one being sent (screen share on and off) */
+  async replaceVideo(track: MediaStreamTrack | null) {
+    const sender = this.pc.getSenders().find((x) => x.track?.kind === "video") ?? this.pc.getTransceivers().find((t) => t.receiver.track.kind === "video")?.sender;
+    if (sender) await sender.replaceTrack(track);
+  }
+  close() { this.pc.ontrack = this.pc.onicecandidate = this.pc.onnegotiationneeded = this.pc.onconnectionstatechange = null; this.pc.close(); }
+}
+
+export class MeetingSession {
+  readonly me: SessionOptions["me"];
+  readonly peers = new Map<string, PeerState>();
+  muted = false; cameraOff = false; sharing = false;
+  version = 0;
+  private links = new Map<string, PeerLink>();
+  /** each person's current join id as the channel's presence last said it (the authority on which connection is the live one) */
+  private currentSid = new Map<string, string>();
+  private channel: RealtimeChannel | null = null;
+  private listeners = new Set<() => void>();
+  private screen: MediaStream | null = null;
+  readonly sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+  private readonly joinedAt = Date.now();
+  private left = false;
+
+  constructor(private o: SessionOptions) { this.me = o.me; }
+
+  get localStream() { return this.o.local; }
+  get hasCamera() { return !!this.o.local?.getVideoTracks().length; }
+  get hasMic() { return !!this.o.local?.getAudioTracks().length; }
+  get screenStream() { return this.screen; }
+  subscribe(fn: () => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
+  private bump() { this.version++; for (const l of this.listeners) l(); }
+  private meta(): PresenceMeta { return { userId: this.me.id, sid: this.sid, name: this.me.name, muted: this.muted || !this.hasMic, cameraOff: this.cameraOff || !this.hasCamera, sharing: this.sharing, joinedAt: this.joinedAt }; }
+
+  signal(s: Signal) { void this.channel?.send({ type: "broadcast", event: "signal", payload: s }); }
+
+  /** joins the private channel; resolves when the channel has let us in, and rejects if it has not (not a member, meeting ended, no connection) */
+  async join(timeoutMs = 15000): Promise<void> {
+    await ensureRealtimeAuth(this.o.client);
+    return new Promise((resolve, reject) => {
+      const ch = this.channel = this.o.client.channel(`meeting:${this.o.meetingId}`, { config: { private: true, presence: { key: this.me.id }, broadcast: { self: false } } });
+      ch.on("presence", { event: "sync" }, () => this.onSync());
+      ch.on("broadcast", { event: "signal" }, ({ payload }) => this.onSignal(payload as Signal));
+      const timer = setTimeout(() => reject(new Error("The meeting did not open. Check your connection and try again.")), timeoutMs);
+      ch.subscribe(async (status) => {
+        if (status === "SUBSCRIBED") { clearTimeout(timer); await ch.track(this.meta()); resolve(); }
+        else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") { clearTimeout(timer); if (!this.left) reject(new Error("You cannot join this meeting. It may have ended, or you may not be invited.")); }
+      });
+    });
+  }
+
+  private onSync() {
+    if (!this.channel || this.left) return;
+    const present = peersFromPresence(this.channel.presenceState(), this.me.id);
+    const ids = new Set(present.map((p) => p.userId));
+    for (const p of present) {
+      this.currentSid.set(p.userId, p.sid);
+      this.ensure(p.userId, p.sid, p.name);
+      const st = this.peers.get(p.userId)!; st.name = p.name; st.muted = p.muted; st.cameraOff = p.cameraOff; st.sharing = p.sharing;
+    }
+    for (const id of [...this.links.keys()]) if (!ids.has(id)) { this.drop(id); this.currentSid.delete(id); }
+    this.bump();
+  }
+  /** a link to this person's current join; if they have left and come back (a new join id) the old connection is thrown away and a fresh one made */
+  private ensure(id: string, sid: string, name = "Guest") {
+    const old = this.links.get(id);
+    if (old && sid && old.peerSid && old.peerSid !== sid) { this.drop(id); }
+    if (!this.peers.has(id)) this.peers.set(id, { userId: id, name, stream: null, connection: "new", muted: false, cameraOff: false, sharing: false });
+    if (!this.links.has(id)) this.links.set(id, new PeerLink(this, id, sid, this.o.iceServers, this.o.local));
+  }
+  private drop(id: string) { this.links.get(id)?.close(); this.links.delete(id); this.peers.delete(id); }
+
+  private onSignal(sig: Signal) {
+    if (this.left || !sig || sig.to !== this.me.id || typeof sig.from !== "string" || sig.from === this.me.id) return;
+    const sid = typeof sig.sid === "string" ? sig.sid.slice(0, 40) : "";
+    const known = this.currentSid.get(sig.from);
+    if (known && sid && known !== sid) return;            // a late message from a connection that person has since left
+    this.ensure(sig.from, sid); this.bump();
+    void this.links.get(sig.from)!.handle(sig);
+  }
+  onRemoteTrack(id: string, stream: MediaStream) { const p = this.peers.get(id); if (p) { p.stream = stream; this.bump(); } }
+  onConnection(id: string, state: RTCPeerConnectionState) { const p = this.peers.get(id); if (p) { p.connection = state; this.bump(); } }
+
+  private async republish() { await this.channel?.track(this.meta()); this.bump(); }
+  async setMuted(m: boolean) { this.muted = m; for (const t of this.o.local?.getAudioTracks() ?? []) t.enabled = !m; await this.republish(); }
+  async setCameraOff(off: boolean) { this.cameraOff = off; for (const t of this.o.local?.getVideoTracks() ?? []) t.enabled = !off; await this.republish(); }
+
+  async startShare() {
+    if (this.sharing) return;
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    const track = stream.getVideoTracks()[0];
+    track.onended = () => { void this.stopShare(); };
+    this.screen = stream; this.sharing = true;
+    await Promise.all([...this.links.values()].map((l) => l.replaceVideo(track)));
+    await this.republish();
+  }
+  async stopShare() {
+    if (!this.sharing) return;
+    this.screen?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    this.screen = null; this.sharing = false;
+    const cam = this.o.local?.getVideoTracks()[0] ?? null;
+    await Promise.all([...this.links.values()].map((l) => l.replaceVideo(cam)));
+    await this.republish();
+  }
+
+  async leave() {
+    if (this.left) return; this.left = true;
+    this.screen?.getTracks().forEach((t) => t.stop());
+    this.o.local?.getTracks().forEach((t) => t.stop());
+    for (const l of this.links.values()) l.close();
+    this.links.clear(); this.peers.clear();
+    const ch = this.channel; this.channel = null;
+    if (ch) { await ch.untrack().catch(() => {}); await this.o.client.removeChannel(ch).catch(() => {}); }
+    this.bump();
+  }
+}
+
+/** the relay servers for this meeting, from the server (which checks the person may be in it); on failure, public STUN only, which works on friendly networks */
+export async function fetchIceServers(client: SupabaseClient, meetingId: string): Promise<{ servers: RTCIceServer[]; relay: boolean }> {
+  try {
+    const { data, error } = await client.functions.invoke("meeting-ice", { body: { meeting_id: meetingId } });
+    if (!error && Array.isArray(data?.iceServers) && data.iceServers.length) return { servers: data.iceServers as RTCIceServer[], relay: true };
+  } catch { /* fall through */ }
+  return { servers: [{ urls: ["stun:stun.cloudflare.com:3478"] }], relay: false };
+}
+
+/** the person's camera and microphone, falling back to the microphone alone, then to listening only */
+export async function openLocalMedia(): Promise<{ stream: MediaStream | null; note: string | null }> {
+  const md = navigator.mediaDevices;
+  if (!md?.getUserMedia) return { stream: null, note: "This browser cannot use a camera or microphone. You can still watch and listen." };
+  try { return { stream: await md.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24 } } }), note: null }; } catch { /* try audio only */ }
+  try { return { stream: await md.getUserMedia({ audio: true }), note: "Your camera is not available, so you are joining with sound only." }; } catch { /* listen only */ }
+  return { stream: null, note: "Your camera and microphone are blocked, so you are joining to watch and listen. Allow them in your browser to speak." };
+}

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { Video as MeetingsIcon } from "lucide-react";
 import { motion } from "framer-motion";
 import { Link, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { companyProfileFields } from "@/lib/employerProfile";
@@ -131,6 +132,7 @@ const itemVariants = {
 
 const navItems = [
   { name: "Overview", href: "/dashboard/employer", icon: TrendingUp },
+  { name: "Meetings", href: "/meetings", icon: MeetingsIcon },
   // Item 8 — Available Reports is the canonical employer-facing name for
   // the pool environment. Find Talent and T3X Talent Exchange are retired.
   { name: "Available Reports", href: "/dashboard/employer/reports", icon: FileText },

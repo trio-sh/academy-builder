@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { Video as MeetingsIcon } from "lucide-react";
 import { motion } from "framer-motion";
 import { Link, Routes, Route, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
@@ -186,6 +187,7 @@ const navItems = [
  { name: "Request a Mentor", href: "/dashboard/candidate/mentors", icon: GraduationCap, section: "account" },
  { name: "Connections", href: "/dashboard/candidate/connections", icon: Users, section: "account" },
  { name: "Messages", href: "/dashboard/candidate/messages", icon: MessageSquare, section: "account" },
+ { name: "Meetings", href: "/meetings", icon: MeetingsIcon, section: "account" },
  { name: "Notifications", href: "/dashboard/candidate/notifications", icon: Bell, section: "account" },
  { name: "Profile", href: "/dashboard/candidate/profile", icon: User, section: "account" },
  { name: "Settings", href: "/dashboard/candidate/settings", icon: Settings, section: "account" },
