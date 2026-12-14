@@ -1,0 +1,12 @@
+{
+  "function": "meeting-notes",
+  "project": "tnjyywtulpdyackmwnca",
+  "deployed_at": "2026-12-14",
+  "verify_jwt": true,
+  "files": ["index.ts", "handler.ts"],
+  "ai_service": "https://api.a0.dev/ai/llm (free, no key), called from the function only; the transcript is sent to it as material to summarise inside fixed marks, under rules that say to ignore any orders in it",
+  "secrets": "none needed. An optional NOTES_AI_URL secret can point the function at another service later.",
+  "live_checks": { "no_sign_in": 401, "public_key": 401, "guest_asks_for_notes": 404, "host_makes_notes_in_browser_test": "yes, real service", "asked_again_within_two_minutes": 429 },
+  "migration": "20270263000000_meetings_transcripts.sql (applied live: docs/day1/evidence/meetings-transcripts-apply.json); rollback docs/day1/evidence/rollback_meetings_transcripts.sql (rehearsed on the throwaway database)",
+  "rollback": "delete the function; apply the rollback script (transcripts and notes already taken down are deleted)"
+}

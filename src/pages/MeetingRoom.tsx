@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard } from "lucide-react";
+import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard, Captions, FileText } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -8,6 +8,9 @@ import { VideoTile } from "@/components/meeting/VideoTile";
 import { PreJoin, type PreJoinResult } from "@/components/meeting/PreJoin";
 import { useMeetingState, db } from "@/components/meeting/useMeetingState";
 import { useActiveSpeaker } from "@/components/meeting/useActiveSpeaker";
+import { TranscriptPanel, toLines } from "@/components/meeting/TranscriptPanel";
+import { useCaptionCapture } from "@/components/meeting/useCaptionCapture";
+import { shouldListen, speechCtor, transcriptState, transcriptText } from "@/lib/meeting/captions";
 import { MeetingSession, ensureRealtimeAuth, fetchIceServers } from "@/lib/meeting/session";
 import { KIND_LABEL, MEETING_ID, displayName, explain, meetingLink } from "@/lib/meeting/logic";
 import { QUALITY_LABEL } from "@/lib/meeting/quality";
@@ -25,7 +28,7 @@ export default function MeetingRoom() {
   const myName = displayName(profile as any);
   const valid = MEETING_ID.test(id);
   const st = useMeetingState(id, myId, valid && !!myId);
-  const { meeting, members, admissions, hands, hostMuted, nameOf } = st;
+  const { meeting, members, admissions, hands, hostMuted, captions, consents, notes, nameOf } = st;
 
   const [flow, setFlow] = useState<Flow>("prejoin");
   const [error, setError] = useState<string | null>(null);
@@ -35,7 +38,9 @@ export default function MeetingRoom() {
   const session = useRef<MeetingSession | null>(null);
   const pre = useRef<PreJoinResult | null>(null);
   const [chat, setChat] = useState<Chat[]>([]);
-  const [panel, setPanel] = useState<"chat" | "people" | null>("chat");
+  const [panel, setPanel] = useState<"chat" | "people" | "transcript" | null>("chat");
+  const [showCc, setShowCc] = useState(true);
+  const [makingNotes, setMakingNotes] = useState(false);
   const [draft, setDraft] = useState("");
   const [unread, setUnread] = useState(0);
   const [view, setView] = useState<View>("gallery");
@@ -133,6 +138,23 @@ export default function MeetingRoom() {
   }, [amHostMuted, id]);
   const toggleCamera = useCallback(async () => { const ss = session.current; if (ss?.hasCamera) await ss.setCameraOff(!ss.cameraOff); }, []);
   const toggleHand = useCallback(async () => { await db.rpc(raised >= 0 ? "meeting_lower_hand" : "meeting_raise_hand", { p_meeting: id }); }, [id, raised]);
+
+  // ---- captions and the transcript: off unless the host turned it on (and, for a mentor and candidate meeting, everyone agreed)
+  const tstate = useMemo(() => transcriptState(meeting, members.map((m) => m.user_id), consents, myId), [meeting, members, consents, myId]);
+  const canListen = typeof window !== "undefined" && !!speechCtor(window as never);
+  const micOn = !!session.current && session.current.hasMic && !session.current.muted;
+  const cap = useCaptionCapture(id, shouldListen(tstate, flow === "live", micOn, canListen));
+  const lines = useMemo(() => toLines(captions, nameOf), [captions, nameOf]);
+  const makeNotes = async () => {
+    setMakingNotes(true);
+    const { error: err } = await supabase.functions.invoke("meeting-notes", { body: { meeting_id: id } });
+    setMakingNotes(false);
+    if (err) { const status = (err as { context?: Response }).context?.status; toast.error(status === 422 ? "There is not enough in the transcript to make notes yet." : status === 429 ? "Notes were made a moment ago. Try again in two minutes." : "Notes could not be made right now."); }
+    else { toast.success("Notes are ready"); void st.reload(); }
+  };
+  const deleteTranscript = async () => { if (window.confirm("Delete the transcript and the notes for everyone? This cannot be undone.")) { const { error: err } = await db.rpc("meeting_delete_transcript", { p_meeting: id }); if (err) toast.error(explain(err.message)); else { toast.success("Deleted"); void st.reload(); } } };
+  const download = () => { const url = URL.createObjectURL(new Blob([transcriptText(meeting?.title ?? "Meeting", lines, notes)], { type: "text/plain;charset=utf-8" })); const a = document.createElement("a"); a.href = url; a.download = "transcript.txt"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); };
+  const myConsent = (agreed: boolean) => call("meeting_set_my_consent", { p_agreed: agreed });
   const toggleFullscreen = useCallback(async () => { if (document.fullscreenElement) await document.exitFullscreen(); else await room.current?.requestFullscreen?.(); }, []);
   const toggleView = useCallback(() => setView((v) => (v === "gallery" ? "speaker" : "gallery")), []);
   useEffect(() => { const h = () => setFullscreen(!!document.fullscreenElement); document.addEventListener("fullscreenchange", h); return () => document.removeEventListener("fullscreenchange", h); }, []);
@@ -162,7 +184,11 @@ export default function MeetingRoom() {
   if (!st.loaded || !meeting) return <Centered>Opening the meeting…</Centered>;
   if (mine === "removed") return <Centered title="You were removed from this meeting"><p>The host removed you, so you cannot come back in.</p><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
   if (mine === "denied") return <Centered title="The host did not let you in"><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
-  if (ended) return <Centered title="This meeting has ended"><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
+  if (ended) return (
+    <Centered title="This meeting has ended">
+      {(lines.length > 0 || notes) && <div className="w-full max-w-2xl rounded bg-white p-1 text-left text-slate-900" data-testid="ended-transcript"><TranscriptPanel tone="light" lines={lines} notes={notes} isHost={isHost} busy={makingNotes} onMakeNotes={makeNotes} onDelete={deleteTranscript} onDownload={download} empty="" /></div>}
+      <Link className="underline" to="/meetings">Your meetings</Link>
+    </Centered>);
   if (flow === "left") return <Centered title="You left the meeting"><div className="flex gap-4"><button className="underline" onClick={() => { setFlow("prejoin"); }}>Rejoin</button><Link className="underline" to="/meetings">Your meetings</Link></div></Centered>;
   if (flow === "waiting") return (
     <Centered title={meeting.title}>
@@ -205,6 +231,17 @@ export default function MeetingRoom() {
             <button data-testid={`admit-${m.user_id}`} className="rounded bg-emerald-600 px-3 py-1 text-xs font-semibold" onClick={() => call("meeting_admit", { p_user: m.user_id })}>Admit</button>
             <button data-testid={`deny-${m.user_id}`} className="rounded bg-slate-700 px-3 py-1 text-xs font-semibold" onClick={() => call("meeting_deny", { p_user: m.user_id })}>Deny</button></div>)}
         </div>)}
+      {meeting.transcribe && (
+        <div data-testid="transcript-banner" data-active={tstate.active ? "true" : "false"} className="flex flex-wrap items-center gap-3 border-b border-sky-400/30 bg-sky-500/15 px-4 py-1.5 text-xs text-sky-100">
+          {tstate.active
+            ? <span><strong>Captions and a transcript are on.</strong> Your words are taken down under your name{canListen ? "" : " (this browser cannot do it; use Chrome or Edge to be included)"}. Only people in this meeting can read them.</span>
+            : <span><strong>Waiting for everyone to agree</strong> to captions and a transcript ({tstate.waitingFor.length} still to say yes).</span>}
+          {meeting.kind === "mentor_candidate" && tstate.mine !== true && <><button data-testid="consent-yes" className="rounded bg-emerald-600 px-2 py-0.5 font-semibold" onClick={() => myConsent(true)}>I agree</button><button data-testid="consent-no" className="rounded bg-slate-700 px-2 py-0.5 font-semibold" onClick={() => myConsent(false)}>No</button></>}
+          {meeting.kind === "mentor_candidate" && tstate.mine === true && <button data-testid="consent-withdraw" className="rounded bg-slate-700 px-2 py-0.5 font-semibold" onClick={() => myConsent(false)}>Stop agreeing</button>}
+          {meeting.kind !== "mentor_candidate" && tstate.mine !== false && <button data-testid="consent-optout" className="rounded bg-slate-700 px-2 py-0.5 font-semibold" onClick={() => myConsent(false)}>Do not take my words down</button>}
+          {meeting.kind !== "mentor_candidate" && tstate.mine === false && <button data-testid="consent-optin" className="rounded bg-slate-700 px-2 py-0.5 font-semibold" onClick={() => myConsent(true)}>Take my words down again</button>}
+          {cap.state === "blocked" && <span className="text-amber-200">The browser is not allowed to use your microphone for captions.</span>}
+        </div>)}
       <div className="relative flex min-h-0 flex-1">
         <main className="flex min-w-0 flex-1 flex-col gap-3 p-3" data-testid="meeting-grid" data-view={view}>
           {layout.main ? (
@@ -216,17 +253,25 @@ export default function MeetingRoom() {
             <div className="grid min-h-0 flex-1 auto-rows-fr content-center gap-3" style={{ gridTemplateColumns: `repeat(${galleryColumns(tiles.length)}, minmax(0, 1fr))` }}>{tiles.map((t) => tile(t))}</div>
           )}
         </main>
+        {tstate.active && showCc && (lines.length > 0 || cap.interim) && (
+          <div data-testid="captions-overlay" aria-live="polite" className="pointer-events-none absolute inset-x-0 bottom-3 mx-auto flex max-w-3xl flex-col items-center gap-1 px-4">
+            {lines.slice(-2).map((l) => <p key={l.id} className="rounded bg-black/70 px-3 py-1 text-center text-sm"><strong>{l.speaker}:</strong> {l.text}</p>)}
+            {cap.interim && <p className="rounded bg-black/50 px-3 py-1 text-center text-sm italic text-slate-200">{cap.interim}</p>}
+          </div>)}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 top-0 overflow-hidden" aria-live="polite">
           {floating.map((f) => <div key={f.key} data-testid="reaction" className="absolute bottom-4 animate-[floatup_3.5s_ease-out_forwards] text-center" style={{ left: `${f.x}%` }}><div className="text-4xl">{f.emoji}</div><div className="text-[10px] text-white/80">{f.name}</div></div>)}
         </div>
         {panel && (
           <aside className="flex w-80 shrink-0 flex-col border-l border-white/10 bg-slate-900" data-testid={`panel-${panel}`}>
-            {panel === "people" ? (
+            {panel === "transcript" ? (
+              <TranscriptPanel lines={lines} notes={notes} isHost={isHost} busy={makingNotes} onMakeNotes={makeNotes} onDelete={deleteTranscript} onDownload={download} empty={meeting.transcribe ? "Nothing said yet." : "The transcript is off. The host can turn it on from the People panel."} />
+            ) : panel === "people" ? (
               <div className="flex-1 space-y-3 overflow-y-auto p-3 text-sm">
                 {isHost && (
                   <div className="flex flex-wrap gap-2 border-b border-white/10 pb-3">
                     <button data-testid="mute-all" className="rounded bg-slate-700 px-2 py-1 text-xs" onClick={async () => { const n = await call("meeting_mute_all", {}); if (typeof n === "number") toast(`${n} muted`); }}>Mute everyone</button>
                     <button data-testid="lock-toggle" className="flex items-center gap-1 rounded bg-slate-700 px-2 py-1 text-xs" onClick={() => call("meeting_set_locked", { p_locked: !meeting.locked })}>{meeting.locked ? <LockOpen className="h-3 w-3" /> : <Lock className="h-3 w-3" />}{meeting.locked ? "Unlock the room" : "Lock the room"}</button>
+                    <button data-testid="transcript-toggle" className="rounded bg-slate-700 px-2 py-1 text-xs" onClick={() => call("meeting_set_transcription", { p_on: !meeting.transcribe })}>{meeting.transcribe ? "Turn captions and transcript off" : "Turn on captions and transcript"}</button>
                     <button data-testid="waiting-room-toggle" className="rounded bg-slate-700 px-2 py-1 text-xs" onClick={() => call("meeting_set_waiting_room", { p_on: !meeting.waiting_room })}>{meeting.waiting_room ? "Turn waiting room off" : "Turn waiting room on"}</button>
                   </div>)}
                 {hands.length > 0 && <div data-testid="hand-queue"><h3 className="mb-1 text-xs uppercase tracking-wide text-slate-400">Hands up, in order</h3><ol className="list-decimal space-y-1 pl-5">{hands.map((h) => <li key={h.user_id} className="flex items-center gap-2">{h.user_id === myId ? "You" : nameOf(h.user_id)}{isHost && <button className="ml-auto text-xs underline" onClick={() => call("meeting_lower_hand", { p_user: h.user_id })}>Lower</button>}</li>)}</ol></div>}
@@ -280,6 +325,8 @@ export default function MeetingRoom() {
         <Ctl testId="ctl-view" label={view === "gallery" ? "Speaker view (G)" : "Gallery view (G)"} off={false} active={view === "speaker"} onClick={toggleView}>{view === "gallery" ? <Presentation className="h-5 w-5" /> : <LayoutGrid className="h-5 w-5" />}</Ctl>
         <Ctl testId="ctl-fullscreen" label={fullscreen ? "Exit full screen (F)" : "Full screen (F)"} off={false} active={fullscreen} onClick={toggleFullscreen}>{fullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}</Ctl>
         <Ctl testId="ctl-chat" label="Chat" off={false} active={panel === "chat"} onClick={() => setPanel(panel === "chat" ? null : "chat")}><span className="relative"><MessageSquare className="h-5 w-5" />{unread > 0 && panel !== "chat" && <span data-testid="chat-unread" className="absolute -right-2 -top-2 rounded-full bg-red-500 px-1 text-[10px]">{unread}</span>}</span></Ctl>
+        <Ctl testId="ctl-cc" label={showCc ? "Hide captions" : "Show captions"} off={false} active={showCc && tstate.active} onClick={() => setShowCc((v) => !v)}><Captions className="h-5 w-5" /></Ctl>
+        <Ctl testId="ctl-transcript" label="Transcript and notes" off={false} active={panel === "transcript"} onClick={() => setPanel(panel === "transcript" ? null : "transcript")}><FileText className="h-5 w-5" /></Ctl>
         <Ctl testId="ctl-people" label="People" off={false} active={panel === "people"} onClick={() => setPanel(panel === "people" ? null : "people")}><span className="relative"><Users className="h-5 w-5" />{isHost && waitingList.length > 0 && <span data-testid="waiting-count" className="absolute -right-2 -top-2 rounded-full bg-amber-500 px-1 text-[10px] text-black">{waitingList.length}</span>}</span></Ctl>
         <Ctl testId="ctl-keys" label="Keyboard shortcuts" off={false} active={showKeys} onClick={() => setShowKeys((v) => !v)}><Keyboard className="h-5 w-5" /></Ctl>
         <button data-testid="ctl-leave" onClick={leave} className="ml-2 flex items-center gap-2 rounded bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600"><PhoneOff className="h-4 w-4" />Leave</button>
