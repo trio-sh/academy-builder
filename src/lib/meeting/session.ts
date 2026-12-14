@@ -6,6 +6,8 @@
  */
 import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
 import { isPolite, peersFromPresence, type PresenceMeta } from "./logic";
+import { classify, newTracker, planFor, readStats, sizeBucket, step, worst, type Plan, type Quality, type Tracker } from "./quality";
+import { isReaction, type Reaction } from "./layout";
 
 /** make sure the realtime connection speaks as the signed-in person before a channel is opened (otherwise it can still be using the public key, and the channel rules, which are about people, let nobody in) */
 export async function ensureRealtimeAuth(client: SupabaseClient) {
@@ -13,8 +15,8 @@ export async function ensureRealtimeAuth(client: SupabaseClient) {
   if (data.session?.access_token) client.realtime.setAuth(data.session.access_token);
 }
 
-export interface PeerState { userId: string; name: string; stream: MediaStream | null; connection: RTCPeerConnectionState | "new"; muted: boolean; cameraOff: boolean; sharing: boolean }
-interface Signal { from: string; to: string; /** the sender's join id */ sid?: string; description?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }
+export interface PeerState { userId: string; name: string; stream: MediaStream | null; connection: RTCPeerConnectionState | "new"; muted: boolean; cameraOff: boolean; sharing: boolean; quality: Quality }
+interface Signal { from: string; to: string; /** the sender's join id, and when they joined (to tell a newer connection from an older one) */ sid?: string; at?: number; description?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }
 
 export interface SessionOptions {
   client: SupabaseClient; meetingId: string; me: { id: string; name: string }; iceServers: RTCIceServer[];
@@ -22,6 +24,7 @@ export interface SessionOptions {
   local: MediaStream | null;
 }
 
+export const GRACE_MS = 4000;
 class PeerLink {
   readonly pc: RTCPeerConnection;
   private makingOffer = false; private ignoreOffer = false; private readonly polite: boolean;
@@ -31,15 +34,29 @@ class PeerLink {
     this.pc.ontrack = (e) => s.onRemoteTrack(peerId, e.streams[0] ?? new MediaStream([e.track]));
     this.pc.onconnectionstatechange = () => s.onConnection(peerId, this.pc.connectionState);
     this.pc.oniceconnectionstatechange = () => { if (this.pc.iceConnectionState === "failed") this.pc.restartIce(); };
-    this.pc.onicecandidate = (e) => { if (e.candidate) s.signal({ from: s.me.id, sid: s.sid, to: peerId, candidate: e.candidate.toJSON() }); };
-    this.pc.onnegotiationneeded = async () => {
-      try { this.makingOffer = true; await this.pc.setLocalDescription(); s.signal({ from: s.me.id, sid: s.sid, to: peerId, description: this.pc.localDescription!.toJSON() }); }
-      catch { /* the next negotiation will try again */ } finally { this.makingOffer = false; }
+    this.pc.onicecandidate = (e) => { if (e.candidate) s.signal({ from: s.me.id, sid: s.sid, at: s.joinedAtMs, to: peerId, candidate: e.candidate.toJSON() }); };
+    // Both sides offering at the same moment makes a collision that browsers sometimes cannot recover from (the connection never starts). So the side that yields on a collision waits to be offered to,
+    // and only offers itself if nothing has come after a few seconds; every later change is offered at once.
+    this.pc.onnegotiationneeded = () => {
+      if (this.polite && !this.pc.remoteDescription && !this.graceOver) {
+        if (!this.graceTimer) this.graceTimer = setTimeout(() => { this.graceOver = true; this.graceTimer = null; if (!this.pc.remoteDescription) void this.offer(); }, GRACE_MS);
+        return;
+      }
+      void this.offer();
     };
     if (local && local.getTracks().length) for (const t of local.getTracks()) this.pc.addTrack(t, local);
     else { this.pc.addTransceiver("audio", { direction: "recvonly" }); this.pc.addTransceiver("video", { direction: "recvonly" }); }
   }
-  async handle(sig: Signal) {
+  private graceTimer: ReturnType<typeof setTimeout> | null = null; private graceOver = false;
+  private async offer() {
+    try { this.makingOffer = true; await this.pc.setLocalDescription(); this.s.signal({ from: this.s.me.id, sid: this.s.sid, at: this.s.joinedAtMs, to: this.peerId, description: this.pc.localDescription!.toJSON() }); }
+    catch { /* the next negotiation will try again */ } finally { this.makingOffer = false; }
+  }
+  /** messages from this person are handled one at a time, in the order they came: a candidate for a connection must not race the offer it belongs to */
+  private queue: Promise<void> = Promise.resolve();
+  private early: RTCIceCandidateInit[] = [];
+  handle(sig: Signal): Promise<void> { this.queue = this.queue.then(() => this.process(sig)); return this.queue; }
+  private async process(sig: Signal) {
     const { description, candidate } = sig;
     try {
       if (description) {
@@ -47,18 +64,40 @@ class PeerLink {
         this.ignoreOffer = !this.polite && collision;
         if (this.ignoreOffer) return;
         await this.pc.setRemoteDescription(description);
-        if (description.type === "offer") { await this.pc.setLocalDescription(); this.s.signal({ from: this.s.me.id, sid: this.s.sid, to: this.peerId, description: this.pc.localDescription!.toJSON() }); }
+        for (const c of this.early.splice(0)) { try { await this.pc.addIceCandidate(c); } catch { /* one candidate that does not fit is not the call */ } }
+        if (description.type === "offer") { await this.pc.setLocalDescription(); this.s.signal({ from: this.s.me.id, sid: this.s.sid, at: this.s.joinedAtMs, to: this.peerId, description: this.pc.localDescription!.toJSON() }); }
       } else if (candidate) {
-        try { await this.pc.addIceCandidate(candidate); } catch (e) { if (!this.ignoreOffer) throw e; }
+        if (this.ignoreOffer) return;
+        if (!this.pc.remoteDescription) { if (this.early.length < 64) this.early.push(candidate); return; }     // their offer has not been taken yet: hold it
+        try { await this.pc.addIceCandidate(candidate); } catch { /* a late candidate for a connection that has moved on */ }
       }
     } catch { /* a bad or late message from one person must not stop the call */ }
   }
+  /** a reading of how this connection is doing */
+  async stats() { try { return readStats(await this.pc.getStats()); } catch { return null; } }
+  /** how much video to send to this person: a ceiling on the bit rate, a smaller picture, fewer frames, or none when the connection cannot carry it */
+  async applyPlan(plan: Plan) {
+    for (const sender of this.pc.getSenders()) {
+      if (sender.track?.kind !== "video") continue;
+      try {
+        const p = sender.getParameters(); if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+        const e = p.encodings[0] as RTCRtpEncodingParameters & { maxFramerate?: number };
+        e.active = plan.videoOn;
+        if (plan.videoOn) { e.maxBitrate = plan.maxBitrate; e.scaleResolutionDownBy = Math.max(1, plan.scaleDown); e.maxFramerate = plan.maxFps; }
+        await sender.setParameters(p);
+      } catch { /* a browser that will not take the change keeps sending as it was */ }
+    }
+  }
   /** send this track instead of the one being sent (screen share on and off) */
+  async replaceAudio(track: MediaStreamTrack | null) {
+    const sender = this.pc.getSenders().find((x) => x.track?.kind === "audio") ?? this.pc.getTransceivers().find((t) => t.receiver.track.kind === "audio")?.sender;
+    if (sender) await sender.replaceTrack(track);
+  }
   async replaceVideo(track: MediaStreamTrack | null) {
     const sender = this.pc.getSenders().find((x) => x.track?.kind === "video") ?? this.pc.getTransceivers().find((t) => t.receiver.track.kind === "video")?.sender;
     if (sender) await sender.replaceTrack(track);
   }
-  close() { this.pc.ontrack = this.pc.onicecandidate = this.pc.onnegotiationneeded = this.pc.onconnectionstatechange = null; this.pc.close(); }
+  close() { if (this.graceTimer) clearTimeout(this.graceTimer); this.pc.ontrack = this.pc.onicecandidate = this.pc.onnegotiationneeded = this.pc.onconnectionstatechange = null; this.pc.close(); }
 }
 
 export class MeetingSession {
@@ -68,12 +107,24 @@ export class MeetingSession {
   version = 0;
   private links = new Map<string, PeerLink>();
   /** each person's current join id as the channel's presence last said it (the authority on which connection is the live one) */
-  private currentSid = new Map<string, string>();
+  private currentSid = new Map<string, { sid: string; at: number }>();
+  /** people the database says are no longer in this meeting (removed, or never let in): no connection to them, and nothing they send is heard */
+  private blocked = new Set<string>();
+  /** people the host has muted: their sound is switched off on this side (the host can mute but never unmute) */
+  private silenced = new Set<string>();
+  private trackers = new Map<string, Tracker>();
+  private monitor: ReturnType<typeof setInterval> | null = null;
+  private appliedPlan: Quality | null = null;
+  private appliedKey = "";
+  private reactionListeners = new Set<(from: string, emoji: Reaction) => void>();
+  /** the worst connection among the people we send to */
+  overall: Quality = "good";
   private channel: RealtimeChannel | null = null;
   private listeners = new Set<() => void>();
   private screen: MediaStream | null = null;
   readonly sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
   private readonly joinedAt = Date.now();
+  get joinedAtMs() { return this.joinedAt; }
   private left = false;
 
   constructor(private o: SessionOptions) { this.me = o.me; }
@@ -95,9 +146,10 @@ export class MeetingSession {
       const ch = this.channel = this.o.client.channel(`meeting:${this.o.meetingId}`, { config: { private: true, presence: { key: this.me.id }, broadcast: { self: false } } });
       ch.on("presence", { event: "sync" }, () => this.onSync());
       ch.on("broadcast", { event: "signal" }, ({ payload }) => this.onSignal(payload as Signal));
+      ch.on("broadcast", { event: "reaction" }, ({ payload }) => this.onReaction(payload));
       const timer = setTimeout(() => reject(new Error("The meeting did not open. Check your connection and try again.")), timeoutMs);
       ch.subscribe(async (status) => {
-        if (status === "SUBSCRIBED") { clearTimeout(timer); await ch.track(this.meta()); resolve(); }
+        if (status === "SUBSCRIBED") { clearTimeout(timer); await ch.track(this.meta()); this.startMonitor(); resolve(); }
         else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") { clearTimeout(timer); if (!this.left) reject(new Error("You cannot join this meeting. It may have ended, or you may not be invited.")); }
       });
     });
@@ -105,11 +157,12 @@ export class MeetingSession {
 
   private onSync() {
     if (!this.channel || this.left) return;
-    const present = peersFromPresence(this.channel.presenceState(), this.me.id);
+    const present = peersFromPresence(this.channel.presenceState(), this.me.id).filter((p) => !this.blocked.has(p.userId));
     const ids = new Set(present.map((p) => p.userId));
     for (const p of present) {
-      this.currentSid.set(p.userId, p.sid);
-      this.ensure(p.userId, p.sid, p.name);
+      const known = this.currentSid.get(p.userId);
+      if (!known || p.joinedAt >= known.at) this.currentSid.set(p.userId, { sid: p.sid, at: p.joinedAt });
+      this.ensure(p.userId, this.currentSid.get(p.userId)!.sid, p.name);       // the live connection, which a message may know of before the channel's list does
       const st = this.peers.get(p.userId)!; st.name = p.name; st.muted = p.muted; st.cameraOff = p.cameraOff; st.sharing = p.sharing;
     }
     for (const id of [...this.links.keys()]) if (!ids.has(id)) { this.drop(id); this.currentSid.delete(id); }
@@ -119,25 +172,85 @@ export class MeetingSession {
   private ensure(id: string, sid: string, name = "Guest") {
     const old = this.links.get(id);
     if (old && sid && old.peerSid && old.peerSid !== sid) { this.drop(id); }
-    if (!this.peers.has(id)) this.peers.set(id, { userId: id, name, stream: null, connection: "new", muted: false, cameraOff: false, sharing: false });
-    if (!this.links.has(id)) this.links.set(id, new PeerLink(this, id, sid, this.o.iceServers, this.o.local));
+    if (!this.peers.has(id)) this.peers.set(id, { userId: id, name, stream: null, connection: "new", muted: false, cameraOff: false, sharing: false, quality: "good" });
+    if (!this.links.has(id)) { const l = new PeerLink(this, id, sid, this.o.iceServers, this.o.local); this.links.set(id, l); const peers = this.links.size, bucket = sizeBucket(peers); if ((this.appliedPlan && this.appliedPlan !== "good") || bucket > 0) void l.applyPlan(planFor(this.appliedPlan ?? "good", peers)); }
   }
   private drop(id: string) { this.links.get(id)?.close(); this.links.delete(id); this.peers.delete(id); }
 
   private onSignal(sig: Signal) {
-    if (this.left || !sig || sig.to !== this.me.id || typeof sig.from !== "string" || sig.from === this.me.id) return;
+    if (this.left || !sig || sig.to !== this.me.id || typeof sig.from !== "string" || sig.from === this.me.id || this.blocked.has(sig.from)) return;
     const sid = typeof sig.sid === "string" ? sig.sid.slice(0, 40) : "";
+    const at = typeof sig.at === "number" ? sig.at : 0;
     const known = this.currentSid.get(sig.from);
-    if (known && sid && known !== sid) return;            // a late message from a connection that person has since left
+    if (known && sid && known.sid !== sid) {
+      if (at <= known.at) return;                          // a late message from a connection that person has since left
+      this.currentSid.set(sig.from, { sid, at });          // they have come back before the channel has said so: this is the live connection
+    } else if (!known && sid) this.currentSid.set(sig.from, { sid, at });
     this.ensure(sig.from, sid); this.bump();
     void this.links.get(sig.from)!.handle(sig);
   }
-  onRemoteTrack(id: string, stream: MediaStream) { const p = this.peers.get(id); if (p) { p.stream = stream; this.bump(); } }
+  onRemoteTrack(id: string, stream: MediaStream) { const p = this.peers.get(id); if (p) { p.stream = stream; this.applySilence(id); this.bump(); } }
+  private applySilence(id: string) { const st = this.peers.get(id)?.stream; if (st) for (const t of st.getAudioTracks()) t.enabled = !this.silenced.has(id); }
+
+  /** the database's list of people who are out: connections to them are closed and anything from them is ignored */
+  setBlocked(ids: Iterable<string>) {
+    this.blocked = new Set(ids);
+    for (const id of this.blocked) { if (this.links.has(id)) this.drop(id); }
+    this.bump();
+  }
+  /** the database's list of people the host has muted */
+  setSilenced(ids: Iterable<string>) {
+    this.silenced = new Set(ids);
+    for (const id of this.peers.keys()) this.applySilence(id);
+    this.bump();
+  }
+  isBlocked(id: string) { return this.blocked.has(id); }
+
+  // --- reactions (short-lived, from a fixed list of emoji; nothing is kept) ---
+  onReactions(fn: (from: string, emoji: Reaction) => void) { this.reactionListeners.add(fn); return () => { this.reactionListeners.delete(fn); }; }
+  sendReaction(emoji: Reaction) { if (!isReaction(emoji)) return; void this.channel?.send({ type: "broadcast", event: "reaction", payload: { from: this.me.id, emoji } }); for (const l of this.reactionListeners) l(this.me.id, emoji); }
+  private onReaction(payload: unknown) {
+    const p = payload as { from?: unknown; emoji?: unknown };
+    if (this.left || typeof p?.from !== "string" || p.from === this.me.id || this.blocked.has(p.from) || !isReaction(p.emoji)) return;
+    for (const l of this.reactionListeners) l(p.from, p.emoji);
+  }
+
+  // --- connection quality: read every few seconds; lower what is sent after two weak readings, raise it after four good ones ---
+  private startMonitor() { if (!this.monitor) this.monitor = setInterval(() => { void this.checkQuality(); }, 3000); }
+  async checkQuality() {
+    if (this.left) return;
+    for (const [id, link] of this.links) {
+      const st = await link.stats(); if (!st) continue;
+      const t = step(this.trackers.get(id) ?? newTracker(), classify(st));
+      this.trackers.set(id, t);
+      const p = this.peers.get(id); if (p) p.quality = t.level;
+    }
+    for (const id of [...this.trackers.keys()]) if (!this.links.has(id)) this.trackers.delete(id);
+    const level = worst([...this.trackers.values()].map((t) => t.level));
+    this.overall = level;
+    const key = `${level}:${sizeBucket(this.links.size)}:${this.links.size > 3 ? this.links.size : 0}`;
+    if (key !== this.appliedKey) { this.appliedKey = key; this.appliedPlan = level; const plan = planFor(level, this.links.size); await Promise.all([...this.links.values()].map((l) => l.applyPlan(plan))); }
+    this.bump();
+  }
   onConnection(id: string, state: RTCPeerConnectionState) { const p = this.peers.get(id); if (p) { p.connection = state; this.bump(); } }
 
   private async republish() { await this.channel?.track(this.meta()); this.bump(); }
   async setMuted(m: boolean) { this.muted = m; for (const t of this.o.local?.getAudioTracks() ?? []) t.enabled = !m; await this.republish(); }
   async setCameraOff(off: boolean) { this.cameraOff = off; for (const t of this.o.local?.getVideoTracks() ?? []) t.enabled = !off; await this.republish(); }
+
+  /** use a different microphone or camera in the middle of a call */
+  async switchDevice(kind: "audio" | "video", deviceId: string) {
+    const md = navigator.mediaDevices; if (!md?.getUserMedia || !this.o.local) return;
+    const next = await md.getUserMedia(kind === "audio" ? { audio: { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true } } : { video: { deviceId: { exact: deviceId } } });
+    const track = (kind === "audio" ? next.getAudioTracks() : next.getVideoTracks())[0]; if (!track) return;
+    const old = (kind === "audio" ? this.o.local.getAudioTracks() : this.o.local.getVideoTracks())[0];
+    track.enabled = kind === "audio" ? !this.muted : !this.cameraOff;
+    if (old) { this.o.local.removeTrack(old); old.stop(); }
+    this.o.local.addTrack(track);
+    if (kind === "audio") await Promise.all([...this.links.values()].map((l) => l.replaceAudio(track)));
+    else if (!this.sharing) await Promise.all([...this.links.values()].map((l) => l.replaceVideo(track)));
+    this.bump();
+  }
 
   async startShare() {
     if (this.sharing) return;
@@ -159,6 +272,7 @@ export class MeetingSession {
 
   async leave() {
     if (this.left) return; this.left = true;
+    if (this.monitor) { clearInterval(this.monitor); this.monitor = null; }
     this.screen?.getTracks().forEach((t) => t.stop());
     this.o.local?.getTracks().forEach((t) => t.stop());
     for (const l of this.links.values()) l.close();

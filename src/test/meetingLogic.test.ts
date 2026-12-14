@@ -24,9 +24,11 @@ describe("peersFromPresence", () => {
     const s = { me: [meta("me")], b: [meta("b", { joinedAt: 5 })], a: [meta("a", { joinedAt: 2 })], c: [meta("c", { joinedAt: 2 })] };
     expect(peersFromPresence(s, "me").map((p) => p.userId)).toEqual(["a", "c", "b"]);
   });
-  it("uses a person's newest entry (they may have several tabs or a refresh)", () => {
-    const s = { b: [meta("b", { muted: false }), meta("b", { muted: true })] };
+  it("uses a person's newest entry (they may have several tabs or a refresh), whatever order the channel lists them in", () => {
+    const s = { b: [meta("b", { muted: false, joinedAt: 1 }), meta("b", { muted: true, joinedAt: 2 })] };
     expect(peersFromPresence(s, "me")[0].muted).toBe(true);
+    const reversed = { b: [meta("b", { muted: true, joinedAt: 2 }), meta("b", { muted: false, joinedAt: 1 })] };
+    expect(peersFromPresence(reversed, "me")[0].muted).toBe(true);
   });
   it("ignores an entry that claims to be someone else, or has no person, or is not a list", () => {
     const s = { b: [meta("c")], d: [{ name: "no id" }], e: "oops" as unknown as unknown[], f: [] };
@@ -57,8 +59,10 @@ describe("names, links and messages", () => {
     expect(MEETING_ID.test(id)).toBe(true); expect(MEETING_ID.test("x")).toBe(false); expect(MEETING_ID.test(id + "z")).toBe(false);
   });
   it("turns the database's refusals into words a person can act on", () => {
-    expect(explain("MEETING_TOO_MANY_PEOPLE")).toMatch(/five others/);
+    expect(explain("MEETING_TOO_MANY_PEOPLE")).toMatch(/eleven others/);
     expect(explain("error: MEETING_INVITEE_NOT_ALLOWED (detail)")).toMatch(/cannot be invited/);
     expect(explain("some other failure")).toMatch(/try again/);
+    for (const [code, words] of [["MEETING_NOT_STARTED_YET", /15 minutes before/], ["MEETING_LOCKED", /locked/], ["MEETING_ENTRY_REFUSED", /not let you/], ["MEETING_ENTRY_CLOSED", /over/], ["MEETING_START_IN_THE_PAST", /passed/], ["MEETING_TOO_MANY_OCCURRENCES", /26/]] as const)
+      expect(explain(`error ${code}`)).toMatch(words);
   });
 });

@@ -37,9 +37,17 @@ async function startMeeting(page: Page, title: string) {
   return id;
 }
 const join = async (page: Page) => { await page.getByTestId("meeting-join").click(); await expect(page.getByTestId("meeting-room")).toBeVisible({ timeout: 30000 }); };
+/** the guest asks to come in and waits; the host lets them in from the banner */
+const joinFromWaitingRoom = async (guest: Page, host: Page) => {
+  await guest.getByTestId("meeting-join").click();
+  await expect(guest.getByTestId("waiting-room")).toBeVisible({ timeout: 20000 });
+  await expect(host.getByTestId("waiting-banner")).toBeVisible({ timeout: 20000 });
+  await host.locator("[data-testid^='admit-']").first().click();
+  await expect(guest.getByTestId("meeting-room")).toBeVisible({ timeout: 40000 });
+};
 /** a remote tile whose connection is up and whose video is really playing frames */
 async function seeEachOther(page: Page) {
-  const remote = page.locator("[data-testid^='tile-']:not([data-testid='tile-self']):not([data-testid$='-video'])").first();
+  const remote = page.locator("[data-connection]:not([data-connection='self'])").first();
   await expect(remote).toHaveAttribute("data-connection", "connected", { timeout: 45000 });
   await expect.poll(async () => remote.locator("video").evaluate((v: HTMLVideoElement) => v.videoWidth), { timeout: 20000 }).toBeGreaterThan(0);
 }
@@ -55,7 +63,7 @@ test.describe("live calls", () => {
     await e.page.goto("/meetings");
     await expect(e.page.getByTestId(`mt-open-${id}`)).toBeVisible({ timeout: 20000 });
     await e.page.getByTestId(`mt-open-${id}`).click();
-    await join(e.page);
+    await joinFromWaitingRoom(e.page, a.page);
 
     await seeEachOther(a.page); await seeEachOther(e.page);
     expect(await a.page.locator("video").evaluateAll((vs) => (vs as HTMLVideoElement[]).filter((v) => v.videoWidth > 0).length)).toBeGreaterThanOrEqual(2);   // their own and the other's
@@ -91,7 +99,7 @@ test.describe("live calls", () => {
     // the employer leaves, then the administrator ends the meeting for everyone
     await e.page.getByTestId("ctl-leave").click();
     await expect(e.page.getByText("You left the meeting")).toBeVisible();
-    await expect(a.page.locator("[data-testid^='tile-']:not([data-testid='tile-self']):not([data-testid$='-video'])")).toHaveCount(0, { timeout: 20000 });
+    await expect(a.page.locator("[data-connection]:not([data-connection='self'])")).toHaveCount(0, { timeout: 20000 });
     await e.page.getByRole("button", { name: "Rejoin" }).click(); await join(e.page); await seeEachOther(a.page);
     await a.page.getByTestId("ctl-end").click();
     await expect(a.page.getByText("This meeting has ended")).toBeVisible();
@@ -106,7 +114,7 @@ test.describe("live calls", () => {
     const a = await person(browser, "admin"); const e = await person(browser, "employer");
     const id = await startMeeting(a.page, "E2E rejoin");
     await join(a.page);
-    await e.page.goto("/meetings"); await e.page.getByTestId(`mt-open-${id}`).click(); await join(e.page);
+    await e.page.goto("/meetings"); await e.page.getByTestId(`mt-open-${id}`).click(); await joinFromWaitingRoom(e.page, a.page);
     await seeEachOther(a.page); await seeEachOther(e.page);
     for (let i = 0; i < 3; i++) {
       await e.page.getByTestId("ctl-leave").click();
@@ -143,15 +151,22 @@ test.describe("live calls", () => {
     await a.ctx.close();
   });
 
-  test("the relay service gives a signed-in member servers, and refuses a stranger", async ({ browser }) => {
+  test("the relay service gives servers only to someone let in, and refuses everyone else", async ({ browser }) => {
     const a = await person(browser, "admin");
     const id = await startMeeting(a.page, "E2E relay");
     const call = async (who: string) => { const r = await fetch(`${SUPABASE}/functions/v1/meeting-ice`, { method: "POST", headers: { apikey: ANON, Authorization: `Bearer ${token(who)}`, "Content-Type": "application/json" }, body: JSON.stringify({ meeting_id: id }) }); return { status: r.status, body: await r.json().catch(() => ({})) }; };
+    expect((await call("admin")).status).toBe(403);            // the host is not in the call until they have asked to come in
+    await rpc("admin", "meeting_request_entry", { p_meeting: id });
     const ok = await call("admin");
     expect(ok.status).toBe(200);
     const urls = (ok.body.iceServers as { urls: string[] | string }[]).flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
     expect(urls.some((u) => u.startsWith("turn:") || u.startsWith("turns:"))).toBe(true);
-    expect((await call("employer")).status).toBe(200);          // invited
+    expect((await call("employer")).status).toBe(403);          // invited, but not let in
+    await rpc("employer", "meeting_request_entry", { p_meeting: id });          // asks (the waiting room holds them)
+    expect((await call("employer")).status).toBe(403);
+    const uid = JSON.parse(JSON.parse(readFileSync("e2e/.auth/employer.json", "utf8")).origins.flatMap((o: any) => o.localStorage).find((kv: any) => /auth-token$/.test(kv.name)).value).user.id as string;
+    await rpc("admin", "meeting_admit", { p_meeting: id, p_user: uid });
+    expect((await call("employer")).status).toBe(200);          // let in
     for (const who of ["candidate", "mentor", "school"]) expect((await call(who)).status, who).toBe(403);
     await a.ctx.close();
   });

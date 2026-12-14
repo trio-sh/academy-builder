@@ -597,3 +597,6 @@ input[type="password"]::-ms-clear {
 }
 .pointer-spotlight { background: radial-gradient(520px circle at var(--sx, 50%) var(--sy, 30%), hsl(var(--vermilion) / 0.12), transparent 65%); mix-blend-mode: screen; }
 @media (prefers-reduced-motion: reduce) { .layer-sheet { transition: none; } .pointer-spotlight { display: none; } }
+
+/* a reaction in a call drifts up and fades */
+@keyframes floatup { from { transform: translateY(0); opacity: 1; } to { transform: translateY(-220px); opacity: 0; } }

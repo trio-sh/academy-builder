@@ -13,7 +13,12 @@ let A1: string, A2: string, EMP1: string, EMP2: string, MENT: string, CAND: stri
 const tag = () => `mt-${++seq}`;
 const as = (u: string | null, sql: string, role = "authenticated") => asRole(c, role, u, sql);
 const create = (u: string, kind: string, title: string, invitees: string[]) => as(u, `select public.meeting_create('${kind}', '${title.replace(/'/g, "''")}', array[${invitees.map((i) => `'${i}'::uuid`).join(",")}]::uuid[]) r`);
-const mk = async (u: string, kind: string, invitees: string[]) => { const r = await create(u, kind, "A meeting", invitees); if (r.msg !== "ok") throw new Error(r.msg); return r.r as string; };
+/** a meeting with everyone let in (phase 2 adds admission; these tests are about membership and the channel, not about being let in) */
+const mk = async (u: string, kind: string, invitees: string[]) => {
+  const r = await create(u, kind, "A meeting", invitees); if (r.msg !== "ok") throw new Error(r.msg);
+  for (const who of [u, ...invitees]) { const e = await as(who, `select public.meeting_request_entry('${r.r}')`); if (e.msg !== "ok") throw new Error(e.msg); }
+  return r.r as string;
+};
 const count = async (u: string | null, sql: string, role = "authenticated") => { const r = await as(u, `select count(*)::int r from (${sql}) q`, role); return r.msg === "ok" ? (r.r as number) : -1; };
 const invitable = async (u: string, kind: string) => (await as(u, `select user_id::text r from public.meeting_invitable('${kind}')`)).rows.map((x) => x.r).sort();
 
@@ -36,7 +41,7 @@ beforeAll(async () => {
     create or replace function realtime.topic() returns text language sql stable as $$ select nullif(current_setting('realtime.topic', true), '') $$;
     alter table realtime.messages enable row level security;
     grant usage on schema realtime to authenticated; grant select, insert on realtime.messages to authenticated;`);
-  await c.query(readFileSync(new URL("../../../supabase/migrations/20270259000000_meetings.sql", import.meta.url), "utf8"));
+  for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
   A1 = await mkParticipant(c, tag(), "admin"); A2 = await mkParticipant(c, tag(), "admin");
   EMP1 = await mkParticipant(c, tag(), "employer"); EMP2 = await mkParticipant(c, tag(), "employer");
   MENT = await mkParticipant(c, tag(), "mentor"); MENT2 = await mkParticipant(c, tag(), "mentor");
@@ -73,12 +78,12 @@ describe("who may create which kind, and invite whom", () => {
   it("mentor_candidate is one to one", async () => {
     expect((await create(MENT, "mentor_candidate", "x", [CAND, CAND2])).msg).toContain("MEETING_");
   });
-  it("needs someone to meet, no more than five others, a real kind and a title", async () => {
+  it("needs someone to meet, no more than eleven others, a real kind and a title", async () => {
     expect((await create(A1, "board", "x", [])).msg).toContain("MEETING_NEEDS_SOMEONE_TO_MEET");
     expect((await create(A1, "board", "x", [A1])).msg).toContain("MEETING_NEEDS_SOMEONE_TO_MEET");
-    const many: string[] = []; for (let i = 0; i < 6; i++) many.push(await mkParticipant(c, tag(), "admin"));
+    const many: string[] = []; for (let i = 0; i < 12; i++) many.push(await mkParticipant(c, tag(), "admin"));
     expect((await create(A1, "board", "x", many)).msg).toContain("MEETING_TOO_MANY_PEOPLE");
-    expect((await create(A1, "board", "x", many.slice(0, 5))).msg).toBe("ok");
+    expect((await create(A1, "board", "x", many.slice(0, 11))).msg).toBe("ok");
     expect((await create(A1, "party", "x", [A2])).msg).toContain("MEETING_KIND_UNKNOWN");
     expect((await create(A1, "board", "   ", [A2])).msg).toContain("MEETING_TITLE_INVALID");
     expect((await create(A1, "board", "t".repeat(121), [A2])).msg).toContain("MEETING_TITLE_INVALID");
@@ -167,12 +172,11 @@ describe("ending and deleting", () => {
 });
 
 describe("what is sent through realtime", () => {
-  it("the chat and the meeting's status, and nothing else of the meeting tables", async () => {
+  it("the chat, the meeting's status, admissions, hands and mutes, and not the member list", async () => {
     await c.query(`do $$ begin if not exists (select 1 from pg_publication where pubname = 'supabase_realtime') then create publication supabase_realtime; end if; end $$`);
-    await c.query(readFileSync(new URL("../../../supabase/migrations/20270259000000_meetings.sql", import.meta.url), "utf8"));
-    await c.query(readFileSync(new URL("../../../supabase/migrations/20270260000000_meetings_realtime_status.sql", import.meta.url), "utf8"));
+    for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
     const t = (await c.query(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' and tablename like 'meeting%' order by 1`)).rows.map((r) => r.tablename);
-    expect(t).toEqual(["meeting_messages", "meetings"]);          // the member list is not announced
+    expect(t).toEqual(["meeting_admissions", "meeting_hands", "meeting_messages", "meeting_mutes", "meetings"]);          // the member list is not announced
   });
 });
 
