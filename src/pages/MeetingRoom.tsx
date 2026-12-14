@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard, Captions, FileText } from "lucide-react";
+import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard, Captions, FileText, Circle, Film } from "lucide-react";
 import { toast } from "sonner";
 import { useMeetingClient } from "@/components/meeting/MeetingClientContext";
 import { GuestLinkControls } from "@/components/meeting/GuestLinkControls";
+import { RecordingsPanel } from "@/components/meeting/RecordingsPanel";
+import { useMeetingRecorder } from "@/components/meeting/useMeetingRecorder";
 import { VideoTile } from "@/components/meeting/VideoTile";
 import { PreJoin, type PreJoinResult } from "@/components/meeting/PreJoin";
 import { useMeetingState } from "@/components/meeting/useMeetingState";
@@ -27,7 +29,7 @@ export default function MeetingRoom() {
   const home = isGuest ? "/" : "/meetings";
   const valid = MEETING_ID.test(id);
   const st = useMeetingState(id, myId, valid && !!myId);
-  const { meeting, members, admissions, hands, hostMuted, captions, consents, notes, nameOf } = st;
+  const { meeting, members, admissions, hands, hostMuted, captions, consents, notes, recordings, recConsents, nameOf } = st;
 
   const [flow, setFlow] = useState<Flow>("prejoin");
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +39,7 @@ export default function MeetingRoom() {
   const session = useRef<MeetingSession | null>(null);
   const pre = useRef<PreJoinResult | null>(null);
   const [chat, setChat] = useState<Chat[]>([]);
-  const [panel, setPanel] = useState<"chat" | "people" | "transcript" | null>("chat");
+  const [panel, setPanel] = useState<"chat" | "people" | "transcript" | "recordings" | null>("chat");
   const [showCc, setShowCc] = useState(true);
   const [makingNotes, setMakingNotes] = useState(false);
   const [draft, setDraft] = useState("");
@@ -158,6 +160,22 @@ export default function MeetingRoom() {
     if (err) return void toast.error("The email could not be sent right now. The notes are saved on this page.");
     toast.success(`Notes emailed to ${(data as { sent?: number })?.sent ?? 0} people`);
   };
+  // ---- recording: the host's browser records; everyone is told while it runs
+  const readEnv = () => ({
+    tiles: () => {
+      const ss = session.current; const get = (testId: string) => room.current?.querySelector<HTMLVideoElement>(`[data-testid="${testId}-video"]`) ?? null; if (!ss) return [];
+      return [{ id: myId, name: myName, video: get("tile-self"), showPicture: !ss.cameraOff && ss.hasCamera, sharing: ss.sharing }, ...[...ss.peers.values()].map((p) => ({ id: p.userId, name: p.name, video: get(`tile-${p.userId}`), showPicture: !p.cameraOff, sharing: p.sharing }))];
+    },
+    audio: () => {
+      const ss = session.current; const m = new Map<string, MediaStream>(); if (!ss) return m;
+      if (ss.localStream && ss.hasMic && !ss.muted) m.set(myId, ss.localStream);
+      for (const p of ss.peers.values()) if (p.stream && !hostMuted.has(p.userId)) m.set(p.userId, p.stream);
+      return m;
+    },
+  });
+  const rec = useMeetingRecorder({ meetingId: id, isHost: !!meeting && meeting.host_id === myId, live: flow === "live", recording: !!meeting?.recording, recordingId: meeting?.recording_id ?? null, savedParts: recordings.find((r) => r.recording_id === meeting?.recording_id)?.parts ?? 0, env: readEnv() });
+  const recAllAgreed = !meeting || meeting.kind !== "mentor_candidate" || members.every((m) => recConsents.some((c) => c.user_id === m.user_id && c.agreed));
+  const myRecAgreed = recConsents.find((c) => c.user_id === myId)?.agreed ?? null;
   const myConsent = (agreed: boolean) => call("meeting_set_my_consent", { p_agreed: agreed });
   const toggleFullscreen = useCallback(async () => { if (document.fullscreenElement) await document.exitFullscreen(); else await room.current?.requestFullscreen?.(); }, []);
   const toggleView = useCallback(() => setView((v) => (v === "gallery" ? "speaker" : "gallery")), []);
@@ -175,9 +193,9 @@ export default function MeetingRoom() {
   }, [flow, toggleMute, toggleCamera, toggleHand, toggleFullscreen, toggleView]);
   useEffect(() => { if (panel === "chat") setUnread(0); }, [panel, chat.length]);
 
-  const leave = async () => { const ending = session.current; session.current = null; setFlow("left"); await ending?.leave(); };      // the screen answers at once; the connections close behind it
+  const leave = async () => { if (rec.running()) await rec.finish(true); const ending = session.current; session.current = null; setFlow("left"); await ending?.leave(); };      // the screen answers at once; the connections close behind it
   const call = async (fn: string, args: Record<string, unknown>, ok?: string) => { const { data, error: err } = await db.rpc(fn, { p_meeting: id, ...args }); if (err) toast.error(explain(err.message)); else if (ok) toast.success(ok); return data; };
-  const endForAll = async () => { const { error: err } = await db.rpc("meeting_end", { p_meeting: id }); if (err) toast.error(explain(err.message)); else void supabase.functions.invoke("meeting-wrapup", { body: { meeting_id: id } }); };      // the notes start at once; the schedule would do it within minutes anyway
+  const endForAll = async () => { if (rec.running()) await rec.finish(true); const { error: err } = await db.rpc("meeting_end", { p_meeting: id }); if (err) toast.error(explain(err.message)); else void supabase.functions.invoke("meeting-wrapup", { body: { meeting_id: id } }); };      // the notes start at once; the schedule would do it within minutes anyway
   const send = async () => { const body = draft.trim(); if (!body) return; setDraft(""); const { error: err } = await db.rpc("meeting_post_message", { p_meeting: id, p_body: body }); if (err) { toast.error(explain(err.message)); setDraft(body); } };
   const share = async () => { try { session.current?.sharing ? await session.current.stopShare() : await session.current?.startShare(); } catch { /* the person closed the picker */ } };
 
@@ -194,6 +212,7 @@ export default function MeetingRoom() {
       {meeting.wrapup_status === "failed" && !notes && <p data-testid="wrapup-failed" className="text-sm text-amber-200">The notes could not be made yet. They will be tried again shortly{isHost ? ", or you can make them yourself below" : ""}.</p>}
       {meeting.wrapup_posted_at && <p data-testid="wrapup-posted" className="text-sm text-slate-300">The notes were posted to the Board forum.{myRole === "admin" && <> <Link className="underline" to="/board-forum">Open the forum</Link></>}</p>}
       {isHost && notes && <button data-testid="notes-email" className="rounded bg-slate-700 px-3 py-1 text-xs" onClick={emailNotes}>{meeting.wrapup_emailed_at ? "Email the notes to the attendees again" : "Email the notes to the attendees"}</button>}
+      {!isGuest && recordings.length > 0 && <div className="w-full max-w-2xl rounded bg-white p-1 text-left text-slate-900" data-testid="ended-recordings"><RecordingsPanel tone="light" recordings={recordings} isHost={isHost} onChanged={() => void st.reload()} /></div>}
       {!isGuest && (lines.length > 0 || notes) && <div className="w-full max-w-2xl rounded bg-white p-1 text-left text-slate-900" data-testid="ended-transcript"><TranscriptPanel tone="light" lines={lines} notes={notes} isHost={isHost} busy={makingNotes} onMakeNotes={makeNotes} onDelete={deleteTranscript} onDownload={download} empty="" /></div>}
       <Link className="underline" to={home}>Your meetings</Link>
     </Centered>);
@@ -239,6 +258,12 @@ export default function MeetingRoom() {
             <button data-testid={`admit-${m.user_id}`} className="rounded bg-emerald-600 px-3 py-1 text-xs font-semibold" onClick={() => call("meeting_admit", { p_user: m.user_id })}>Admit</button>
             <button data-testid={`deny-${m.user_id}`} className="rounded bg-slate-700 px-3 py-1 text-xs font-semibold" onClick={() => call("meeting_deny", { p_user: m.user_id })}>Deny</button></div>)}
         </div>)}
+      {meeting.recording && (
+        <div data-testid="recording-banner" className="flex flex-wrap items-center gap-3 border-b border-red-400/30 bg-red-500/15 px-4 py-1.5 text-xs text-red-100">
+          <span className="flex items-center gap-1 font-semibold"><Circle className="h-3 w-3 animate-pulse fill-red-500 text-red-500" />This meeting is being recorded.</span>
+          {!isHost && <span>The recording is kept for the people in this meeting{isGuest ? "" : " (you can watch it afterwards)"}. If you do not agree, leave the meeting.</span>}
+          {meeting.kind === "mentor_candidate" && !isGuest && myRecAgreed === true && <button data-testid="rec-consent-withdraw" className="rounded bg-slate-700 px-2 py-0.5 font-semibold" onClick={() => call("meeting_set_recording_consent", { p_agreed: false })}>Stop agreeing (this stops the recording)</button>}
+        </div>)}
       {meeting.transcribe && (
         <div data-testid="transcript-banner" data-active={tstate.active ? "true" : "false"} className="flex flex-wrap items-center gap-3 border-b border-sky-400/30 bg-sky-500/15 px-4 py-1.5 text-xs text-sky-100">
           {tstate.active
@@ -271,10 +296,17 @@ export default function MeetingRoom() {
         </div>
         {panel && (
           <aside className="flex w-80 shrink-0 flex-col border-l border-white/10 bg-slate-900" data-testid={`panel-${panel}`}>
-            {panel === "transcript" ? (
+            {panel === "recordings" ? (
+              <RecordingsPanel recordings={recordings} isHost={isHost} onChanged={() => void st.reload()} />
+            ) : panel === "transcript" ? (
               <TranscriptPanel lines={lines} notes={notes} isHost={isHost} busy={makingNotes} onMakeNotes={makeNotes} onDelete={deleteTranscript} onDownload={download} empty={meeting.transcribe ? "Nothing said yet." : "The transcript is off. The host can turn it on from the People panel."} />
             ) : panel === "people" ? (
               <div className="flex-1 space-y-3 overflow-y-auto p-3 text-sm">
+                {meeting.kind === "mentor_candidate" && !isGuest && (
+                  <div data-testid="rec-consent" className="space-y-1 border-b border-white/10 pb-3"><strong>Recording</strong>
+                    <p className="text-xs text-slate-400">A recording needs both of you to agree. {recAllAgreed ? "You have both agreed." : `Waiting for: ${members.filter((m) => !recConsents.some((c) => c.user_id === m.user_id && c.agreed)).map((m) => (m.user_id === myId ? "you" : m.name)).join(", ")}.`}</p>
+                    <div className="flex gap-2"><button data-testid="rec-consent-yes" disabled={myRecAgreed === true} className="rounded bg-emerald-700 px-2 py-1 text-xs disabled:opacity-50" onClick={() => call("meeting_set_recording_consent", { p_agreed: true })}>I agree to recording</button><button data-testid="rec-consent-no" disabled={myRecAgreed === false} className="rounded bg-slate-700 px-2 py-1 text-xs disabled:opacity-50" onClick={() => call("meeting_set_recording_consent", { p_agreed: false })}>I do not agree</button></div>
+                  </div>)}
                 {isHost && meeting.kind === "open" && <GuestLinkControls meetingId={id} />}
                 {isHost && (
                   <div className="flex flex-wrap gap-2 border-b border-white/10 pb-3">
@@ -335,6 +367,8 @@ export default function MeetingRoom() {
         <Ctl testId="ctl-fullscreen" label={fullscreen ? "Exit full screen (F)" : "Full screen (F)"} off={false} active={fullscreen} onClick={toggleFullscreen}>{fullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}</Ctl>
         <Ctl testId="ctl-chat" label="Chat" off={false} active={panel === "chat"} onClick={() => setPanel(panel === "chat" ? null : "chat")}><span className="relative"><MessageSquare className="h-5 w-5" />{unread > 0 && panel !== "chat" && <span data-testid="chat-unread" className="absolute -right-2 -top-2 rounded-full bg-red-500 px-1 text-[10px]">{unread}</span>}</span></Ctl>
         <Ctl testId="ctl-cc" label={showCc ? "Hide captions" : "Show captions"} off={false} active={showCc && tstate.active} onClick={() => setShowCc((v) => !v)}><Captions className="h-5 w-5" /></Ctl>
+        {isHost && <Ctl testId="ctl-record" label={rec.state === "recording" ? "Stop recording" : meeting.kind === "mentor_candidate" && !recAllAgreed ? "Recording needs everyone's agreement" : "Record the meeting"} off={false} active={rec.state === "recording"} disabled={rec.state === "starting" || rec.state === "stopping" || (rec.state === "off" && !recAllAgreed)} onClick={() => (rec.state === "recording" ? void rec.stop() : void rec.start())}><Circle className={`h-5 w-5 ${rec.state === "recording" ? "fill-red-500 text-red-500" : ""}`} /></Ctl>}
+        {!isGuest && (recordings.length > 0 || isHost) && <Ctl testId="ctl-recordings" label="Recordings" off={false} active={panel === "recordings"} onClick={() => setPanel(panel === "recordings" ? null : "recordings")}><Film className="h-5 w-5" /></Ctl>}
         {!isGuest && <Ctl testId="ctl-transcript" label="Transcript and notes" off={false} active={panel === "transcript"} onClick={() => setPanel(panel === "transcript" ? null : "transcript")}><FileText className="h-5 w-5" /></Ctl>}
         <Ctl testId="ctl-people" label="People" off={false} active={panel === "people"} onClick={() => setPanel(panel === "people" ? null : "people")}><span className="relative"><Users className="h-5 w-5" />{isHost && waitingList.length > 0 && <span data-testid="waiting-count" className="absolute -right-2 -top-2 rounded-full bg-amber-500 px-1 text-[10px] text-black">{waitingList.length}</span>}</span></Ctl>
         <Ctl testId="ctl-keys" label="Keyboard shortcuts" off={false} active={showKeys} onClick={() => setShowKeys((v) => !v)}><Keyboard className="h-5 w-5" /></Ctl>

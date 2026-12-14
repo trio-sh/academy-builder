@@ -7,12 +7,13 @@ import type { MeetingKind } from "@/lib/meeting/logic";
 // the meeting tables are newer than the generated types
 export const db = appClient as unknown as { from: (t: string) => any; rpc: (f: string, a: Record<string, unknown>) => Promise<{ data: any; error: { message: string } | null }> };
 
-export interface MeetingRow { meeting_id: string; kind: MeetingKind; title: string; host_id: string; status: "open" | "ended"; locked: boolean; waiting_room: boolean; starts_at: string | null; duration_minutes: number | null; timezone: string | null; series_id: string | null; series_index: number | null; recurrence: string; transcribe: boolean; transcript_cleared_at: string | null; wrapup_status: "pending" | "working" | "done" | "skipped" | "failed" | null; wrapup_posted_at: string | null; wrapup_emailed_at: string | null }
+export interface MeetingRow { meeting_id: string; kind: MeetingKind; title: string; host_id: string; status: "open" | "ended"; locked: boolean; waiting_room: boolean; starts_at: string | null; duration_minutes: number | null; timezone: string | null; series_id: string | null; series_index: number | null; recurrence: string; transcribe: boolean; recording: boolean; recording_id: string | null; transcript_cleared_at: string | null; wrapup_status: "pending" | "working" | "done" | "skipped" | "failed" | null; wrapup_posted_at: string | null; wrapup_emailed_at: string | null }
 export interface Member { user_id: string; member_role: "host" | "guest"; name: string }
 export type Admission = "waiting" | "admitted" | "denied" | "removed";
 export interface Hand { user_id: string; raised_at: string }
 export interface CaptionRow { caption_id: number; speaker_id: string | null; body: string; spoken_at: string }
 export interface ConsentRow { user_id: string; agreed: boolean }
+export interface RecordingRow { recording_id: string; started_at: string; status: "recording" | "ready" | "deleted"; parts: number; seconds: number }
 
 /**
  * Everything the database says about one meeting, kept current: the meeting (locked, waiting room, ended), who is in and who is waiting, whose hand is up (in order) and who the host has muted.
@@ -28,6 +29,8 @@ export function useMeetingState(meetingId: string, myId: string, enabled: boolea
   const [captions, setCaptions] = useState<CaptionRow[]>([]);
   const [consents, setConsents] = useState<ConsentRow[]>([]);
   const [notes, setNotes] = useState<string | null>(null);
+  const [recordings, setRecordings] = useState<RecordingRow[]>([]);
+  const [recConsents, setRecConsents] = useState<ConsentRow[]>([]);
   const [loaded, setLoaded] = useState(false);
   const live = useRef(true);
   const knownIds = useRef<Set<string>>(new Set());
@@ -38,7 +41,7 @@ export function useMeetingState(meetingId: string, myId: string, enabled: boolea
     if (!live.current) return;
     setMeeting(m ?? null);
     if (!m) { setLoaded(true); return; }
-    const [{ data: mem }, { data: adm }, { data: hd }, { data: mu }, { data: cap }, { data: con }, { data: nt }] = await Promise.all([
+    const [{ data: mem }, { data: adm }, { data: hd }, { data: mu }, { data: cap }, { data: con }, { data: nt }, { data: recs }, { data: rcon }] = await Promise.all([
       db.from("meeting_members").select("user_id,member_role").eq("meeting_id", meetingId),
       db.from("meeting_admissions").select("user_id,status").eq("meeting_id", meetingId),
       db.from("meeting_hands").select("user_id,raised_at").eq("meeting_id", meetingId).eq("raised", true).order("raised_at"),
@@ -46,6 +49,8 @@ export function useMeetingState(meetingId: string, myId: string, enabled: boolea
       db.from("meeting_captions").select("caption_id,speaker_id,body,spoken_at").eq("meeting_id", meetingId).order("caption_id").limit(5000),
       db.from("meeting_transcript_consent").select("user_id,agreed").eq("meeting_id", meetingId),
       isGuest ? Promise.resolve({ data: null }) : db.from("meeting_notes").select("body").eq("meeting_id", meetingId).maybeSingle(),      // guests never read notes
+      isGuest ? Promise.resolve({ data: [] }) : db.from("meeting_recordings").select("recording_id,started_at,status,parts,seconds").eq("meeting_id", meetingId).neq("status", "deleted").order("started_at"),
+      isGuest ? Promise.resolve({ data: [] }) : db.from("meeting_recording_consent").select("user_id,agreed").eq("meeting_id", meetingId),
     ]);
     const { data: ros } = await db.rpc("meeting_roster", { p_meeting: meetingId });          // everyone's name, accounts and guests alike, no email addresses
     const names = new Map((ros ?? []).map((p: any) => [p.user_id, p.display_name]));
@@ -54,7 +59,7 @@ export function useMeetingState(meetingId: string, myId: string, enabled: boolea
     setMembers((mem ?? []).map((r: any) => ({ user_id: r.user_id, member_role: r.member_role, name: names.get(r.user_id) ?? "Guest" })));
     setAdmissions(new Map((adm ?? []).map((r: any) => [r.user_id, r.status as Admission])));
     setHands(hd ?? []); setHostMuted(new Set((mu ?? []).map((r: any) => r.user_id)));
-    setCaptions(cap ?? []); setConsents(con ?? []); setNotes(nt?.body ?? null);
+    setCaptions(cap ?? []); setConsents(con ?? []); setNotes(nt?.body ?? null); setRecordings(recs ?? []); setRecConsents(rcon ?? []);
     setLoaded(true);
   }, [meetingId, myId, db, isGuest]);
 
@@ -92,12 +97,16 @@ export function useMeetingState(meetingId: string, myId: string, enabled: boolea
         })
         ;
       // a guest cannot read notes, and a feed that asks for a table the person cannot read fails as a whole: so only people with accounts ask
-      if (!isGuest) chain.on("postgres_changes" as any, f("meeting_notes"), (p: any) => { if (p.new?.body) setNotes(p.new.body); });
+      if (!isGuest) {
+        chain.on("postgres_changes" as any, f("meeting_notes"), (p: any) => { if (p.new?.body) setNotes(p.new.body); });
+        chain.on("postgres_changes" as any, f("meeting_recordings"), () => void reload());
+        chain.on("postgres_changes" as any, f("meeting_recording_consent"), (p: any) => { const r = p.new; if (r?.user_id) setRecConsents((cur) => [...cur.filter((c) => c.user_id !== r.user_id), { user_id: r.user_id, agreed: r.agreed }]); });
+      }
       ch = chain.subscribe((status: string) => { if (status === "SUBSCRIBED") void reload(); });      // catch anything that changed while the feed was starting
     });
     return () => { on = false; if (ch) void supabase.removeChannel(ch); };
   }, [enabled, meetingId, myId, reload, supabase, isGuest]);
 
   const nameOf = useCallback((uid: string) => members.find((m) => m.user_id === uid)?.name ?? "Guest", [members]);
-  return { meeting, members, admissions, hands, hostMuted, captions, consents, notes, loaded, reload, nameOf };
+  return { meeting, members, admissions, hands, hostMuted, captions, consents, notes, recordings, recConsents, loaded, reload, nameOf };
 }

@@ -11,7 +11,12 @@ const AI_URL = Deno.env.get("NOTES_AI_URL") ?? "https://api.a0.dev/ai/llm";
 const same = (a: string, b: string) => { if (!a || a.length !== b.length) return false; let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i); return r === 0; };
 
 const deps: Deps = {
-  isServer: (req) => { const key = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "") ?? ""; return (SECRET !== "" && same(req.headers.get("x-wrapup-secret") ?? "", SECRET)) || same(key, SERVICE); },
+  isServer: (req) => {
+    const key = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "") ?? "";
+    if ((SECRET !== "" && same(req.headers.get("x-wrapup-secret") ?? "", SECRET)) || same(key, SERVICE)) return true;
+    // the gateway has already checked the signature of a pass; the server's own pass names the service role
+    try { return JSON.parse(atob(key.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).role === "service_role"; } catch { return false; }
+  },
   getUser: async (a) => { const { data } = await createClient(URL_, ANON, { global: { headers: { Authorization: a } }, auth: { persistSession: false } }).auth.getUser(); return data.user ? { id: data.user.id } : null; },
   claim: async (limit, meetingId) => { const { data, error } = await admin.rpc("meeting_wrapup_claim", { p_limit: limit, p_meeting: meetingId }); if (error) throw error; return (data ?? []).map((r: { meeting_id: string }) => r.meeting_id); },
   load: async (id): Promise<Loaded | null> => {
@@ -46,6 +51,12 @@ const deps: Deps = {
     const r = await fetch(`${URL_}/functions/v1/send-email`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${SERVICE}`, apikey: ANON }, body: JSON.stringify({ kind: "meeting_summary", meeting_id: id }), signal: AbortSignal.timeout(60_000) });
     const j = await r.json().catch(() => ({}));
     return { sent: Number(j?.sent ?? 0), attendees: Number(j?.sent ?? 0) + (Array.isArray(j?.failed) ? j.failed.length : 0) };
+  },
+  sweepRecordings: async () => {
+    await admin.rpc("meeting_recording_sweep");
+    const { data } = await admin.rpc("meeting_recording_expired", { p_limit: 100 });
+    const byRecording = new Map<string, string[]>(); for (const r of (data ?? []) as { recording_id: string; path: string }[]) byRecording.set(r.recording_id, [...(byRecording.get(r.recording_id) ?? []), r.path]);
+    for (const [rid, paths] of byRecording) { const { error } = await admin.storage.from("meeting-recordings").remove(paths); if (!error) await admin.rpc("meeting_recording_forget", { p_recording: rid }); }          // forget only once the files are gone
   },
   finish: async (id, status, posted, emailed) => { await admin.rpc("meeting_wrapup_finish", { p_meeting: id, p_status: status, p_posted: posted, p_emailed: emailed }); },
 };

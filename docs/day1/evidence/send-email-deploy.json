@@ -7,7 +7,7 @@
   "files": ["index.ts", "handler.ts", "render.ts", "ics.ts"],
   "secrets_set_by_name_only": ["SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM_EMAIL", "SMTP_FROM_NAME", "APP_URL"],
   "secrets_note": "the mailbox password was supplied by the Founder and set as a function secret only; it is not in this repository or any file. Rotate it when the Founder chooses.",
-  "live_checks": { "no_sign_in": 401, "public_key_raw_send": 403, "public_key_invite": 401, "mail_server_connection": "reached on port 465", "mail_server_login": "refused by the mail server (535 username and password not accepted); the password needs to be checked" },
+  "live_checks": { "no_sign_in": 401, "public_key_raw_send": 403, "public_key_invite": 401, "mail_server_connection": "reached on port 465", "mail_server_login": "no_reply@ was refused (535); after the Founder asked to try kenedy@the3rdacademy.com as the sign-in and sender with the same credentials, the mail server accepted it and a test message to that mailbox was sent (raw send by the service key: sent 1)" },
   "migration": "20270262000000_meetings_email_and_size.sql (applied live: docs/day1/evidence/meetings-email-and-size-apply.json)",
   "rollback": "delete the function; apply docs/day1/evidence/rollback_meetings_email_and_size.sql"
 }
