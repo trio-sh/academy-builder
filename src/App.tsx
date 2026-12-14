@@ -7,6 +7,7 @@ import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 import { applyMeta } from "./lib/seo";
 import SiteContentEngine from "./components/siteContent/SiteContentEngine";
 import Meetings from "./pages/Meetings";
+import MeetingReminders from "./components/meeting/MeetingReminders";
 import MeetingRoom from "./pages/MeetingRoom";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ProtectedRoute, PublicOnlyRoute } from "@/components/ProtectedRoute";
@@ -90,6 +91,7 @@ const App = () => (
           <ScrollToTop />
           <SeoRoute />
           <SiteContentEngine />
+          <MeetingReminders />
           <Routes>
             {/* Public routes */}
             <Route path="/" element={<Index />} />

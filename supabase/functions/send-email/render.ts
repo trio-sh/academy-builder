@@ -1,0 +1,47 @@
+/**
+ * The words of a meeting invitation or reminder email. Pure: nothing here touches the network, so it is tested as plain code. Everything a person typed (titles, names) is escaped before it goes
+ * into the page, and times are shown in the organiser's zone and in UTC (the guest's own zone is not known here; the attached calendar file shows it in theirs).
+ */
+import { buildIcs, type IcsEvent } from "./ics.ts";
+
+export const KIND_LABEL: Record<string, string> = { board: "Board meeting", mentor_candidate: "Mentor and candidate meeting", admin_employer: "Meeting with the administration" };
+export interface Occurrence { meeting_id: string; starts_at: string | null; duration_minutes: number | null; timezone: string | null; series_index: number | null }
+export interface MailMeeting { kind: string; title: string; waiting_room: boolean; occurrences: Occurrence[] }
+
+export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+const stripBreaks = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
+
+export function whenText(o: Occurrence): string {
+  if (!o.starts_at) return "Starts when the host opens it. Use the link when you are ready.";
+  const d = new Date(o.starts_at);
+  const fmt = (tz: string) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZoneName: "short" }).format(d);
+  const org = o.timezone ? fmt(o.timezone) : null, utc = fmt("UTC");
+  return org && o.timezone !== "UTC" ? `${org} (${utc})` : utc;
+}
+
+export interface Rendered { subject: string; html: string; text: string; ics: string | null }
+export function renderMeetingMail(a: { meeting: MailMeeting; hostName: string; guestName: string; reminder: boolean; appUrl: string; now?: Date }): Rendered {
+  const { meeting, hostName, guestName, reminder, appUrl } = a;
+  const base = appUrl.replace(/\/+$/, "");
+  const link = (o: Occurrence) => `${base}/meet/${o.meeting_id}`;
+  const occ = [...meeting.occurrences].sort((x, y) => (x.series_index ?? 0) - (y.series_index ?? 0));
+  const title = stripBreaks(meeting.title);
+  const kind = KIND_LABEL[meeting.kind] ?? "Meeting";
+  const first = occ[0];
+  const subject = `${reminder ? "Reminder" : "Invitation"}: ${title}${first?.starts_at ? ` · ${whenText(first).split(" (")[0]}` : ""}`.slice(0, 200);
+  const lines = occ.map((o) => `<li style="margin:0 0 8px"><strong>${esc(whenText(o))}</strong>${o.duration_minutes ? ` · ${o.duration_minutes} minutes` : ""}<br><a href="${esc(link(o))}">${esc(link(o))}</a></li>`).join("");
+  const html = `<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#14142b;line-height:1.5">
+<p>Hello ${esc(guestName || "there")},</p>
+<p>${reminder ? "A reminder: " : ""}<strong>${esc(hostName || "A colleague")}</strong> ${reminder ? "has a" : "has invited you to a"} ${esc(kind.toLowerCase())} on The 3rd Academy: <strong>${esc(title)}</strong>.</p>
+<ul style="padding-left:18px">${lines}</ul>
+${meeting.waiting_room ? `<p>This meeting uses a waiting room, so the host will let you in when you arrive.</p>` : ""}
+<p>Sign in to The 3rd Academy with this email address, then open the link${occ.length > 1 ? " for the meeting you want" : ""}. Your browser will ask to use your camera and microphone.${occ.some((o) => o.starts_at) ? " You can come in from 15 minutes before the start." : ""}</p>
+${occ.some((o) => o.starts_at) ? `<p>A calendar file is attached so the time shows correctly in your own time zone.</p>` : ""}
+<p style="color:#555;font-size:12px">The 3rd Academy · this message was sent because ${esc(hostName || "a host")} invited you. If it was not meant for you, you can ignore it.</p>
+</body></html>`;
+  const text = [`Hello ${guestName || "there"},`, "", `${reminder ? "A reminder: " : ""}${hostName || "A colleague"} ${reminder ? "has a" : "has invited you to a"} ${kind.toLowerCase()} on The 3rd Academy: ${title}.`, "",
+    ...occ.map((o) => `${whenText(o)}${o.duration_minutes ? ` (${o.duration_minutes} minutes)` : ""}\n${link(o)}`), "",
+    meeting.waiting_room ? "This meeting uses a waiting room, so the host will let you in when you arrive.\n" : "", "Sign in to The 3rd Academy with this email address, then open the link."].filter((x) => x !== undefined).join("\n");
+  const events: IcsEvent[] = occ.filter((o) => o.starts_at).map((o) => ({ uid: o.meeting_id, start: o.starts_at!, durationMin: o.duration_minutes ?? 60, title, url: link(o), organiserTz: o.timezone, description: `${kind}, hosted by ${stripBreaks(hostName || "")}` }));
+  return { subject, html, text, ics: events.length ? buildIcs(events, a.now) : null };
+}

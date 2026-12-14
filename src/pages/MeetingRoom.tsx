@@ -1,148 +1,253 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { Copy, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, Users, Video, VideoOff } from "lucide-react";
+import { Link, useParams } from "react-router-dom";
+import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { VideoTile } from "@/components/meeting/VideoTile";
-import { MeetingSession, ensureRealtimeAuth, fetchIceServers, openLocalMedia } from "@/lib/meeting/session";
-import { KIND_LABEL, MEETING_ID, displayName, explain, meetingLink, type MeetingKind } from "@/lib/meeting/logic";
+import { PreJoin, type PreJoinResult } from "@/components/meeting/PreJoin";
+import { useMeetingState, db } from "@/components/meeting/useMeetingState";
+import { useActiveSpeaker } from "@/components/meeting/useActiveSpeaker";
+import { MeetingSession, ensureRealtimeAuth, fetchIceServers } from "@/lib/meeting/session";
+import { KIND_LABEL, MEETING_ID, displayName, explain, meetingLink } from "@/lib/meeting/logic";
+import { QUALITY_LABEL } from "@/lib/meeting/quality";
+import { SHORTCUTS, actionFor } from "@/lib/meeting/shortcuts";
+import { REACTIONS, arrange, galleryColumns, type Reaction, type View } from "@/lib/meeting/layout";
+import { formatWhen, browserZone } from "@/lib/meeting/schedule";
 
-// the meeting tables are newer than the generated types
-const db = supabase as unknown as { from: (t: string) => any; rpc: (f: string, a: Record<string, unknown>) => Promise<{ data: any; error: { message: string } | null }> };
-interface MeetingRow { meeting_id: string; kind: MeetingKind; title: string; host_id: string; status: "open" | "ended" }
-interface Member { user_id: string; member_role: "host" | "guest"; name: string }
 interface Chat { message_id: number; sender_id: string; body: string; created_at: string }
-
-type Phase = "loading" | "unavailable" | "ended" | "lobby" | "joining" | "live" | "left";
+type Flow = "prejoin" | "entering" | "waiting" | "joining" | "live" | "left";
 
 export default function MeetingRoom() {
   const { id = "" } = useParams();
   const { user, profile } = useAuth();
-  const navigate = useNavigate();
-  const [phase, setPhase] = useState<Phase>("loading");
-  const [meeting, setMeeting] = useState<MeetingRow | null>(null);
-  const [members, setMembers] = useState<Member[]>([]);
+  const myId = user?.id ?? "";
+  const myName = displayName(profile as any);
+  const valid = MEETING_ID.test(id);
+  const st = useMeetingState(id, myId, valid && !!myId);
+  const { meeting, members, admissions, hands, hostMuted, nameOf } = st;
+
+  const [flow, setFlow] = useState<Flow>("prejoin");
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [relay, setRelay] = useState(true);
   const [, force] = useState(0);
   const session = useRef<MeetingSession | null>(null);
+  const pre = useRef<PreJoinResult | null>(null);
   const [chat, setChat] = useState<Chat[]>([]);
   const [panel, setPanel] = useState<"chat" | "people" | null>("chat");
   const [draft, setDraft] = useState("");
   const [unread, setUnread] = useState(0);
-  const myId = user?.id ?? "";
-  const myName = displayName(profile as any);
-  const nameOf = useMemo(() => { const m = new Map(members.map((x) => [x.user_id, x.name])); return (uid: string) => m.get(uid) ?? "Guest"; }, [members]);
+  const [view, setView] = useState<View>("gallery");
+  const [pinned, setPinned] = useState<string | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [showKeys, setShowKeys] = useState(false);
+  const [showEmoji, setShowEmoji] = useState(false);
+  const [floating, setFloating] = useState<{ key: number; emoji: Reaction; name: string; x: number }[]>([]);
+  const room = useRef<HTMLDivElement>(null);
+  const isHost = meeting?.host_id === myId;
+  const mine = admissions.get(myId);
+  const amHostMuted = hostMuted.has(myId);
+  const raised = hands.findIndex((h) => h.user_id === myId);
 
-  // the meeting and who is in it; a stranger, or a made-up address, gets nothing (the database shows a person only the meetings they are in)
-  useEffect(() => {
-    if (!MEETING_ID.test(id) || !myId) { if (!MEETING_ID.test(id)) setPhase("unavailable"); return; }
-    let live = true;
-    (async () => {
-      const { data: m } = await db.from("meetings").select("meeting_id,kind,title,host_id,status").eq("meeting_id", id).maybeSingle();
-      if (!live) return;
-      if (!m) return setPhase("unavailable");
-      setMeeting(m);
-      const { data: rows } = await db.from("meeting_members").select("user_id,member_role").eq("meeting_id", id);
-      const ids = (rows ?? []).map((r: any) => r.user_id);
-      const { data: profs } = await db.from("profiles").select("id,first_name,last_name,email").in("id", ids);
-      const names = new Map((profs ?? []).map((p: any) => [p.id, displayName(p)]));
-      setMembers((rows ?? []).map((r: any) => ({ user_id: r.user_id, member_role: r.member_role, name: names.get(r.user_id) ?? "Guest" })));
-      const { data: msgs } = await db.from("meeting_messages").select("message_id,sender_id,body,created_at").eq("meeting_id", id).order("message_id");
-      setChat(msgs ?? []);
-      setPhase(m.status === "ended" ? "ended" : "lobby");
-    })();
-    return () => { live = false; };
-  }, [id, myId]);
+  // the person's own place: out, or the meeting over, wherever they are
+  const ended = meeting?.status === "ended";
+  const out = mine === "removed" || mine === "denied";
 
-  // chat and the end of the meeting arrive from the database, so the sender and the status are the database's word, not a claim made on the channel
+  // chat history, and chat as it arrives: the sender is the database's word
   useEffect(() => {
-    if (!meeting || phase === "unavailable" || phase === "loading") return;
-    let ch: ReturnType<typeof supabase.channel> | null = null; let live = true;
+    if (!valid || !myId || mine !== "admitted") return;
+    let on = true; let ch: ReturnType<typeof supabase.channel> | null = null;
+    void db.from("meeting_messages").select("message_id,sender_id,body,created_at").eq("meeting_id", id).order("message_id").then(({ data }: any) => { if (on) setChat(data ?? []); });
     void ensureRealtimeAuth(supabase).then(() => {
-      if (!live) return;
-      ch = supabase.channel(`meeting-feed:${id}`)
-        .on("postgres_changes" as any, { event: "INSERT", schema: "public", table: "meeting_messages", filter: `meeting_id=eq.${id}` }, (p: any) => {
-          setChat((c) => (c.some((x) => x.message_id === p.new.message_id) ? c : [...c, p.new]));
-          setUnread((n) => n + 1);
-        })
-        .on("postgres_changes" as any, { event: "UPDATE", schema: "public", table: "meetings", filter: `meeting_id=eq.${id}` }, (p: any) => {
-          if (p.new?.status === "ended") { void session.current?.leave(); session.current = null; setPhase("ended"); toast("The host ended the meeting."); }
-        })
-        .subscribe();
+      if (!on) return;
+      ch = supabase.channel(`meeting-chat:${id}`).on("postgres_changes" as any, { event: "INSERT", schema: "public", table: "meeting_messages", filter: `meeting_id=eq.${id}` }, (p: any) => {
+        setChat((c) => (c.some((x) => x.message_id === p.new.message_id) ? c : [...c, p.new])); setUnread((n) => n + 1);
+      }).subscribe();
     });
-    return () => { live = false; if (ch) void supabase.removeChannel(ch); };
-  }, [id, meeting, phase === "unavailable" || phase === "loading"]);   // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { on = false; if (ch) void supabase.removeChannel(ch); };
+  }, [id, valid, myId, mine]);
 
-  useEffect(() => () => { void session.current?.leave(); }, []);
-  useEffect(() => { if (panel === "chat") setUnread(0); }, [panel, chat.length]);
-
-  const join = useCallback(async () => {
-    if (!meeting || !myId) return;
-    setError(null); setPhase("joining");
-    const [media, ice] = await Promise.all([openLocalMedia(), fetchIceServers(supabase, id)]);
-    setNote(media.note); setRelay(ice.relay);
-    const s = new MeetingSession({ client: supabase, meetingId: id, me: { id: myId, name: myName }, iceServers: ice.servers, local: media.stream });
+  const startCall = useCallback(async () => {
+    if (!myId || !pre.current) return;
+    setFlow("joining"); setError(null);
+    const ice = await fetchIceServers(supabase, id);
+    setRelay(ice.relay); setNote(pre.current.note);
+    const s = new MeetingSession({ client: supabase, meetingId: id, me: { id: myId, name: myName }, iceServers: ice.servers, local: pre.current.stream });
     s.subscribe(() => force((n) => n + 1));
-    try { await s.join(); session.current = s; setPhase("live"); }
-    catch (e) { await s.leave(); setError((e as Error).message); setPhase("lobby"); }
-  }, [meeting, myId, myName, id]);
+    try {
+      await s.join(); session.current = s;
+      if (pre.current.muted) await s.setMuted(true);
+      if (pre.current.cameraOff) await s.setCameraOff(true);
+      setFlow("live");
+    } catch (e) { await s.leave(); setError((e as Error).message); setFlow("prejoin"); }
+  }, [id, myId, myName]);
 
-  const leave = async () => { await session.current?.leave(); session.current = null; setPhase("left"); };
-  const endForAll = async () => {
-    const { error: err } = await db.rpc("meeting_end", { p_meeting: id });
-    if (err) return toast.error(explain(err.message));
-    await session.current?.leave(); session.current = null; setPhase("ended");
+  const requestEntry = async (r: PreJoinResult) => {
+    pre.current = r; setError(null); setFlow("entering");
+    const { data, error: err } = await db.rpc("meeting_request_entry", { p_meeting: id });
+    if (err) { setError(explain(err.message)); setFlow("prejoin"); r.stream?.getTracks().forEach((t) => t.stop()); return; }
+    if (data === "admitted") await startCall(); else setFlow("waiting");
   };
-  const send = async () => {
-    const body = draft.trim(); if (!body) return;
-    setDraft("");
-    const { error: err } = await db.rpc("meeting_post_message", { p_meeting: id, p_body: body });
-    if (err) { toast.error(explain(err.message)); setDraft(body); }
-  };
-  const share = async () => { try { session.current?.sharing ? await session.current.stopShare() : await session.current?.startShare(); } catch { /* the person closed the picker */ } };
+  // let in while waiting: go straight into the call
+  useEffect(() => { if (flow === "waiting" && mine === "admitted") void startCall(); }, [flow, mine, startCall]);
 
-  // keyboard-free for phase 1: buttons only (shortcuts come in phase 2)
+  // the database says I am out, or the meeting is over: leave the call at once
+  useEffect(() => {
+    if ((out || ended) && session.current) { void session.current.leave(); session.current = null; setFlow("left"); if (ended) toast("The host ended the meeting."); }
+    if (out && flow === "waiting") { pre.current?.stream?.getTracks().forEach((t) => t.stop()); }
+  }, [out, ended, flow]);
+  useEffect(() => () => { void session.current?.leave(); }, []);
+
+  // what the call must do about the database's word on who is out and who is muted
+  const outIds = useMemo(() => [...admissions].filter(([u, s]) => u !== myId && (s === "removed" || s === "denied")).map(([u]) => u), [admissions, myId]);
+  const mutedOthers = useMemo(() => [...hostMuted].filter((u) => u !== myId), [hostMuted, myId]);
+  useEffect(() => { session.current?.setBlocked(outIds); }, [outIds, flow]);
+  useEffect(() => { session.current?.setSilenced(mutedOthers); }, [mutedOthers, flow]);
+  // the host muted me: my sound goes off (I can switch it back on myself, which tells the database)
+  useEffect(() => { if (flow === "live" && amHostMuted && session.current && !session.current.muted) void session.current.setMuted(true); }, [amHostMuted, flow]);
+
+  // reactions
+  useEffect(() => {
+    const s = session.current; if (flow !== "live" || !s) return;
+    return s.onReactions((from, emoji) => {
+      const key = Date.now() + Math.random();
+      setFloating((f) => [...f.slice(-12), { key, emoji, name: from === myId ? "You" : nameOf(from), x: 10 + Math.random() * 70 }]);
+      setTimeout(() => setFloating((f) => f.filter((x) => x.key !== key)), 3500);
+    });
+  }, [flow, myId, nameOf]);
+
   const s = session.current;
   const peers = s ? [...s.peers.values()] : [];
-  const isHost = meeting?.host_id === myId;
+  const streams = useMemo(() => {
+    const m: Record<string, MediaStream | null> = {};
+    if (s) { m[myId] = s.hasMic && !s.muted ? s.localStream : null; for (const p of peers) m[p.userId] = p.stream; }
+    return m;
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+  const active = useActiveSpeaker(flow === "live" ? streams : {});
 
-  if (phase === "loading") return <Centered>Opening the meeting…</Centered>;
-  if (phase === "unavailable") return <Centered title="This meeting is not available"><p>It may not exist, or you may not be invited. Ask the person who started it to invite you.</p><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
-  if (phase === "ended") return <Centered title="This meeting has ended"><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
-  if (phase === "left") return <Centered title="You left the meeting"><div className="flex gap-4"><button className="underline" onClick={() => setPhase("lobby")}>Rejoin</button><Link className="underline" to="/meetings">Your meetings</Link></div></Centered>;
+  const toggleMute = useCallback(async () => {
+    const ss = session.current; if (!ss || !ss.hasMic) return;
+    if (ss.muted && amHostMuted) { const { error: err } = await db.rpc("meeting_unmute_self", { p_meeting: id }); if (err) return void toast.error(explain(err.message)); }
+    await ss.setMuted(!ss.muted);
+  }, [amHostMuted, id]);
+  const toggleCamera = useCallback(async () => { const ss = session.current; if (ss?.hasCamera) await ss.setCameraOff(!ss.cameraOff); }, []);
+  const toggleHand = useCallback(async () => { await db.rpc(raised >= 0 ? "meeting_lower_hand" : "meeting_raise_hand", { p_meeting: id }); }, [id, raised]);
+  const toggleFullscreen = useCallback(async () => { if (document.fullscreenElement) await document.exitFullscreen(); else await room.current?.requestFullscreen?.(); }, []);
+  const toggleView = useCallback(() => setView((v) => (v === "gallery" ? "speaker" : "gallery")), []);
+  useEffect(() => { const h = () => setFullscreen(!!document.fullscreenElement); document.addEventListener("fullscreenchange", h); return () => document.removeEventListener("fullscreenchange", h); }, []);
 
-  if (phase === "lobby" || phase === "joining") return (
-    <Centered title={meeting!.title}>
-      <p className="text-sm text-slate-300" data-testid="meeting-kind">{KIND_LABEL[meeting!.kind]}</p>
-      <p className="text-sm text-slate-300">Invited: {members.map((m) => m.name).join(", ")}</p>
-      {error && <p role="alert" data-testid="meeting-error" className="text-red-300">{error}</p>}
-      <button data-testid="meeting-join" disabled={phase === "joining"} onClick={join} className="rounded bg-indigo-600 px-5 py-2 font-semibold text-white disabled:opacity-50">{phase === "joining" ? "Joining…" : "Join the meeting"}</button>
-      <p className="text-xs text-slate-400">Your browser will ask to use your camera and microphone.</p>
-    </Centered>
-  );
+  // keyboard shortcuts
+  useEffect(() => {
+    if (flow !== "live") return;
+    const onKey = (e: KeyboardEvent) => {
+      const a = actionFor(e as unknown as Parameters<typeof actionFor>[0]); if (!a) return;
+      e.preventDefault();
+      if (a === "mute") void toggleMute(); else if (a === "camera") void toggleCamera(); else if (a === "hand") void toggleHand(); else if (a === "fullscreen") void toggleFullscreen(); else if (a === "view") toggleView();
+    };
+    window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey);
+  }, [flow, toggleMute, toggleCamera, toggleHand, toggleFullscreen, toggleView]);
+  useEffect(() => { if (panel === "chat") setUnread(0); }, [panel, chat.length]);
+
+  const leave = async () => { await session.current?.leave(); session.current = null; setFlow("left"); };
+  const call = async (fn: string, args: Record<string, unknown>, ok?: string) => { const { data, error: err } = await db.rpc(fn, { p_meeting: id, ...args }); if (err) toast.error(explain(err.message)); else if (ok) toast.success(ok); return data; };
+  const endForAll = async () => { const { error: err } = await db.rpc("meeting_end", { p_meeting: id }); if (err) toast.error(explain(err.message)); };
+  const send = async () => { const body = draft.trim(); if (!body) return; setDraft(""); const { error: err } = await db.rpc("meeting_post_message", { p_meeting: id, p_body: body }); if (err) { toast.error(explain(err.message)); setDraft(body); } };
+  const share = async () => { try { session.current?.sharing ? await session.current.stopShare() : await session.current?.startShare(); } catch { /* the person closed the picker */ } };
+
+  const waitingList = members.filter((m) => admissions.get(m.user_id) === "waiting");
+
+  // ---- screens before and after the call
+  if (!valid || (st.loaded && !meeting)) return <Centered title="This meeting is not available"><p>It may not exist, or you may not be invited. Ask the person who started it to invite you.</p><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
+  if (!st.loaded || !meeting) return <Centered>Opening the meeting…</Centered>;
+  if (mine === "removed") return <Centered title="You were removed from this meeting"><p>The host removed you, so you cannot come back in.</p><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
+  if (mine === "denied") return <Centered title="The host did not let you in"><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
+  if (ended) return <Centered title="This meeting has ended"><Link className="underline" to="/meetings">Your meetings</Link></Centered>;
+  if (flow === "left") return <Centered title="You left the meeting"><div className="flex gap-4"><button className="underline" onClick={() => { setFlow("prejoin"); }}>Rejoin</button><Link className="underline" to="/meetings">Your meetings</Link></div></Centered>;
+  if (flow === "waiting") return (
+    <Centered title={meeting.title}>
+      <p data-testid="waiting-room" className="text-lg">Waiting for the host to let you in…</p>
+      <p className="text-sm text-slate-300">Your camera and microphone stay off until you are let in. You can close this page; come back to the same link.</p>
+      <button className="underline" onClick={() => { pre.current?.stream?.getTracks().forEach((t) => t.stop()); setFlow("prejoin"); }}>Cancel</button>
+    </Centered>);
+  if (flow === "prejoin" || flow === "entering") {
+    const when = meeting.starts_at ? formatWhen(meeting.starts_at, browserZone(), meeting.timezone) : null;
+    return <PreJoin title={meeting.title} subtitle={when} busy={flow === "entering"} error={error} joinLabel={meeting.host_id === myId ? "Start the meeting" : meeting.waiting_room ? "Ask to join" : "Join the meeting"} onJoin={requestEntry} />;
+  }
+  if (flow === "joining") return <Centered>Joining…</Centered>;
+
+  // ---- the call
+  const tiles = [{ id: myId, self: true, sharing: s?.sharing }, ...peers.map((p) => ({ id: p.userId, sharing: p.sharing }))];
+  const layout = arrange(tiles, { view, pinned, active });
+  const handOf = (uid: string) => { const i = hands.findIndex((h) => h.user_id === uid); return i >= 0 ? i + 1 : null; };
+  const tile = (t: { id: string; self?: boolean }, large = false) => {
+    if (t.self) return <VideoTile key={t.id} large={large} id={t.id} testId="tile-self" self name={myName} stream={s?.sharing ? s.screenStream : s?.localStream ?? null} muted={!!s?.muted || !s?.hasMic} hostMuted={amHostMuted && !!s?.muted}
+      cameraOff={!!s?.cameraOff || !s?.hasCamera} sharing={s?.sharing} hand={handOf(myId)} speaking={active === myId} pinned={pinned === myId} onPin={(i) => setPinned(pinned === i ? null : i)} />;
+    const p = s!.peers.get(t.id)!;
+    return <VideoTile key={t.id} large={large} id={t.id} testId={`tile-${t.id}`} name={p.name} stream={p.stream} muted={p.muted || hostMuted.has(t.id)} hostMuted={hostMuted.has(t.id)} cameraOff={p.cameraOff} sharing={p.sharing}
+      hand={handOf(t.id)} speaking={active === t.id} pinned={pinned === t.id} onPin={(i) => setPinned(pinned === i ? null : i)} quality={p.quality} connection={p.connection} />;
+  };
+  const overall = s?.overall ?? "good";
 
   return (
-    <div className="flex h-screen flex-col bg-slate-950 text-white" data-testid="meeting-room">
-      <header className="flex items-center gap-3 border-b border-white/10 px-4 py-2 text-sm">
-        <span className="font-semibold">{meeting!.title}</span><span className="text-slate-400">{KIND_LABEL[meeting!.kind]}</span>
+    <div ref={room} className="flex h-screen flex-col bg-slate-950 text-white" data-testid="meeting-room">
+      <header className="flex flex-wrap items-center gap-3 border-b border-white/10 px-4 py-2 text-sm">
+        <span className="font-semibold">{meeting.title}</span><span className="text-slate-400">{KIND_LABEL[meeting.kind]}</span>
+        {meeting.locked && <span data-testid="locked-badge" className="flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-xs text-amber-200"><Lock className="h-3 w-3" />Locked</span>}
+        <span data-testid="quality" data-level={overall} title={QUALITY_LABEL[overall]} className="flex items-center gap-1.5 text-xs text-slate-300"><span className={`h-2 w-2 rounded-full ${overall === "good" ? "bg-emerald-400" : overall === "fair" ? "bg-yellow-400" : overall === "poor" ? "bg-orange-500" : "bg-red-500"}`} />{QUALITY_LABEL[overall]}</span>
         <button className="ml-auto flex items-center gap-1 text-slate-300 hover:text-white" onClick={() => { void navigator.clipboard?.writeText(meetingLink(window.location.origin, id)); toast("Link copied"); }}><Copy className="h-4 w-4" />Copy link</button>
       </header>
       {note && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="meeting-note">{note}</p>}
       {!relay && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="meeting-no-relay">The relay service did not answer, so the call may not connect on strict networks.</p>}
-      <div className="flex min-h-0 flex-1">
-        <main className="grid min-w-0 flex-1 auto-rows-fr content-center gap-3 p-3 [grid-template-columns:repeat(auto-fit,minmax(18rem,1fr))]" data-testid="meeting-grid">
-          <VideoTile testId="tile-self" self name={myName} stream={s?.sharing ? s.screenStream : s?.localStream ?? null} muted={s?.muted || !s?.hasMic} cameraOff={s?.cameraOff || !s?.hasCamera} sharing={s?.sharing} />
-          {peers.map((p) => <VideoTile key={p.userId} testId={`tile-${p.userId}`} name={p.name} stream={p.stream} muted={p.muted} cameraOff={p.cameraOff} sharing={p.sharing} connection={p.connection} />)}
+      {isHost && waitingList.length > 0 && (
+        <div data-testid="waiting-banner" className="space-y-1 border-b border-amber-400/30 bg-amber-500/15 px-4 py-2 text-sm">
+          {waitingList.map((m) => <div key={m.user_id} className="flex items-center gap-3"><span><strong>{m.name}</strong> is waiting to join</span>
+            <button data-testid={`admit-${m.user_id}`} className="rounded bg-emerald-600 px-3 py-1 text-xs font-semibold" onClick={() => call("meeting_admit", { p_user: m.user_id })}>Admit</button>
+            <button data-testid={`deny-${m.user_id}`} className="rounded bg-slate-700 px-3 py-1 text-xs font-semibold" onClick={() => call("meeting_deny", { p_user: m.user_id })}>Deny</button></div>)}
+        </div>)}
+      <div className="relative flex min-h-0 flex-1">
+        <main className="flex min-w-0 flex-1 flex-col gap-3 p-3" data-testid="meeting-grid" data-view={view}>
+          {layout.main ? (
+            <>
+              <div className="min-h-0 flex-1" data-testid="speaker-main">{tile(layout.main, true)}</div>
+              <div className="grid shrink-0 auto-cols-[12rem] grid-flow-col gap-2 overflow-x-auto" data-testid="speaker-strip">{layout.strip.map((t) => tile(t))}</div>
+            </>
+          ) : (
+            <div className="grid min-h-0 flex-1 auto-rows-fr content-center gap-3" style={{ gridTemplateColumns: `repeat(${galleryColumns(tiles.length)}, minmax(0, 1fr))` }}>{tiles.map((t) => tile(t))}</div>
+          )}
         </main>
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 top-0 overflow-hidden" aria-live="polite">
+          {floating.map((f) => <div key={f.key} data-testid="reaction" className="absolute bottom-4 animate-[floatup_3.5s_ease-out_forwards] text-center" style={{ left: `${f.x}%` }}><div className="text-4xl">{f.emoji}</div><div className="text-[10px] text-white/80">{f.name}</div></div>)}
+        </div>
         {panel && (
-          <aside className="flex w-80 flex-col border-l border-white/10 bg-slate-900" data-testid={`panel-${panel}`}>
+          <aside className="flex w-80 shrink-0 flex-col border-l border-white/10 bg-slate-900" data-testid={`panel-${panel}`}>
             {panel === "people" ? (
-              <ul className="space-y-2 p-3 text-sm">
-                {members.map((m) => { const here = m.user_id === myId || s?.peers.has(m.user_id); return <li key={m.user_id} className="flex items-center gap-2"><span className={`h-2 w-2 rounded-full ${here ? "bg-emerald-400" : "bg-slate-600"}`} />{m.name}{m.member_role === "host" && <span className="text-xs text-slate-400">host</span>}<span className="ml-auto text-xs text-slate-400">{here ? "here" : "not here"}</span></li>; })}
-              </ul>
+              <div className="flex-1 space-y-3 overflow-y-auto p-3 text-sm">
+                {isHost && (
+                  <div className="flex flex-wrap gap-2 border-b border-white/10 pb-3">
+                    <button data-testid="mute-all" className="rounded bg-slate-700 px-2 py-1 text-xs" onClick={async () => { const n = await call("meeting_mute_all", {}); if (typeof n === "number") toast(`${n} muted`); }}>Mute everyone</button>
+                    <button data-testid="lock-toggle" className="flex items-center gap-1 rounded bg-slate-700 px-2 py-1 text-xs" onClick={() => call("meeting_set_locked", { p_locked: !meeting.locked })}>{meeting.locked ? <LockOpen className="h-3 w-3" /> : <Lock className="h-3 w-3" />}{meeting.locked ? "Unlock the room" : "Lock the room"}</button>
+                    <button data-testid="waiting-room-toggle" className="rounded bg-slate-700 px-2 py-1 text-xs" onClick={() => call("meeting_set_waiting_room", { p_on: !meeting.waiting_room })}>{meeting.waiting_room ? "Turn waiting room off" : "Turn waiting room on"}</button>
+                  </div>)}
+                {hands.length > 0 && <div data-testid="hand-queue"><h3 className="mb-1 text-xs uppercase tracking-wide text-slate-400">Hands up, in order</h3><ol className="list-decimal space-y-1 pl-5">{hands.map((h) => <li key={h.user_id} className="flex items-center gap-2">{h.user_id === myId ? "You" : nameOf(h.user_id)}{isHost && <button className="ml-auto text-xs underline" onClick={() => call("meeting_lower_hand", { p_user: h.user_id })}>Lower</button>}</li>)}</ol></div>}
+                <ul className="space-y-2" data-testid="people-list">
+                  {members.map((m) => {
+                    const a = admissions.get(m.user_id); const here = m.user_id === myId || s?.peers.has(m.user_id);
+                    return (
+                      <li key={m.user_id} data-testid={`person-${m.user_id}`} className="flex flex-wrap items-center gap-2">
+                        <span className={`h-2 w-2 rounded-full ${here ? "bg-emerald-400" : a === "waiting" ? "bg-amber-400" : "bg-slate-600"}`} />
+                        <span>{m.user_id === myId ? `${m.name} (you)` : m.name}</span>{m.member_role === "host" && <span className="text-xs text-slate-400">host</span>}
+                        {hostMuted.has(m.user_id) && <MicOff className="h-3 w-3 text-red-400" aria-label="Muted by the host" />}
+                        <span className="ml-auto text-xs text-slate-400">{here ? "here" : a === "waiting" ? "waiting" : a === "removed" ? "removed" : a === "denied" ? "not let in" : "not here"}</span>
+                        {isHost && m.user_id !== myId && a === "admitted" && (
+                          <span className="flex w-full gap-2 pl-4">
+                            <button data-testid={`mute-${m.user_id}`} className="rounded bg-slate-700 px-2 py-0.5 text-xs" disabled={hostMuted.has(m.user_id)} onClick={() => call("meeting_mute", { p_user: m.user_id })}>{hostMuted.has(m.user_id) ? "Muted" : "Mute"}</button>
+                            <button data-testid={`remove-${m.user_id}`} className="rounded bg-red-700 px-2 py-0.5 text-xs" onClick={() => { if (window.confirm(`Remove ${m.name} from the meeting? They will not be able to come back.`)) void call("meeting_remove", { p_user: m.user_id }, "Removed"); }}>Remove</button>
+                          </span>)}
+                      </li>);
+                  })}
+                </ul>
+              </div>
             ) : (
               <>
                 <ul className="flex-1 space-y-2 overflow-y-auto p-3 text-sm" data-testid="chat-list">
@@ -157,13 +262,26 @@ export default function MeetingRoom() {
             )}
           </aside>
         )}
+        {showKeys && (
+          <div data-testid="shortcut-help" role="dialog" aria-label="Keyboard shortcuts" className="absolute bottom-3 left-3 w-64 rounded-lg border border-white/10 bg-slate-900 p-3 text-sm shadow-xl">
+            <h3 className="mb-2 font-semibold">Keyboard shortcuts</h3>
+            <ul className="space-y-1">{SHORTCUTS.map((k) => <li key={k.key} className="flex items-center gap-2"><kbd className="rounded bg-slate-700 px-1.5 text-xs uppercase">{k.key}</kbd>{k.label}</li>)}</ul>
+          </div>)}
       </div>
       <footer className="flex flex-wrap items-center justify-center gap-2 border-t border-white/10 p-3">
-        <Ctl testId="ctl-mic" label={s?.muted ? "Unmute" : "Mute"} off={!!s?.muted || !s?.hasMic} disabled={!s?.hasMic} onClick={() => s?.setMuted(!s.muted)}>{s?.muted || !s?.hasMic ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}</Ctl>
-        <Ctl testId="ctl-camera" label={s?.cameraOff ? "Camera on" : "Camera off"} off={!!s?.cameraOff || !s?.hasCamera} disabled={!s?.hasCamera} onClick={() => s?.setCameraOff(!s.cameraOff)}>{s?.cameraOff || !s?.hasCamera ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}</Ctl>
+        <Ctl testId="ctl-mic" label={s?.muted ? (amHostMuted ? "Unmute (the host muted you)" : "Unmute (M)") : "Mute (M)"} off={!!s?.muted || !s?.hasMic} disabled={!s?.hasMic} onClick={toggleMute}>{s?.muted || !s?.hasMic ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}</Ctl>
+        <Ctl testId="ctl-camera" label={s?.cameraOff ? "Camera on (V)" : "Camera off (V)"} off={!!s?.cameraOff || !s?.hasCamera} disabled={!s?.hasCamera} onClick={toggleCamera}>{s?.cameraOff || !s?.hasCamera ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}</Ctl>
         <Ctl testId="ctl-share" label={s?.sharing ? "Stop sharing" : "Share screen"} off={false} active={!!s?.sharing} onClick={share}><MonitorUp className="h-5 w-5" /></Ctl>
+        <Ctl testId="ctl-hand" label={raised >= 0 ? "Lower your hand (H)" : "Raise your hand (H)"} off={false} active={raised >= 0} onClick={toggleHand}><Hand className="h-5 w-5" /></Ctl>
+        <div className="relative">
+          <Ctl testId="ctl-react" label="Reactions" off={false} active={showEmoji} onClick={() => setShowEmoji((v) => !v)}><SmilePlus className="h-5 w-5" /></Ctl>
+          {showEmoji && <div data-testid="emoji-picker" className="absolute bottom-14 left-1/2 flex -translate-x-1/2 gap-1 rounded-full border border-white/10 bg-slate-800 p-2 shadow-xl">{REACTIONS.map((r) => <button key={r} data-testid={`emoji-${r}`} aria-label={`React ${r}`} className="text-2xl hover:scale-125" onClick={() => { s?.sendReaction(r); setShowEmoji(false); }}>{r}</button>)}</div>}
+        </div>
+        <Ctl testId="ctl-view" label={view === "gallery" ? "Speaker view (G)" : "Gallery view (G)"} off={false} active={view === "speaker"} onClick={toggleView}>{view === "gallery" ? <Presentation className="h-5 w-5" /> : <LayoutGrid className="h-5 w-5" />}</Ctl>
+        <Ctl testId="ctl-fullscreen" label={fullscreen ? "Exit full screen (F)" : "Full screen (F)"} off={false} active={fullscreen} onClick={toggleFullscreen}>{fullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}</Ctl>
         <Ctl testId="ctl-chat" label="Chat" off={false} active={panel === "chat"} onClick={() => setPanel(panel === "chat" ? null : "chat")}><span className="relative"><MessageSquare className="h-5 w-5" />{unread > 0 && panel !== "chat" && <span data-testid="chat-unread" className="absolute -right-2 -top-2 rounded-full bg-red-500 px-1 text-[10px]">{unread}</span>}</span></Ctl>
-        <Ctl testId="ctl-people" label="People" off={false} active={panel === "people"} onClick={() => setPanel(panel === "people" ? null : "people")}><Users className="h-5 w-5" /></Ctl>
+        <Ctl testId="ctl-people" label="People" off={false} active={panel === "people"} onClick={() => setPanel(panel === "people" ? null : "people")}><span className="relative"><Users className="h-5 w-5" />{isHost && waitingList.length > 0 && <span data-testid="waiting-count" className="absolute -right-2 -top-2 rounded-full bg-amber-500 px-1 text-[10px] text-black">{waitingList.length}</span>}</span></Ctl>
+        <Ctl testId="ctl-keys" label="Keyboard shortcuts" off={false} active={showKeys} onClick={() => setShowKeys((v) => !v)}><Keyboard className="h-5 w-5" /></Ctl>
         <button data-testid="ctl-leave" onClick={leave} className="ml-2 flex items-center gap-2 rounded bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600"><PhoneOff className="h-4 w-4" />Leave</button>
         {isHost && <button data-testid="ctl-end" onClick={endForAll} className="flex items-center gap-2 rounded bg-red-600 px-4 py-2 text-sm font-semibold hover:bg-red-500">End for everyone</button>}
       </footer>

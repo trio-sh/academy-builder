@@ -29,7 +29,8 @@ export function peersFromPresence(state: Record<string, unknown[]>, myId: string
   const out: PresenceMeta[] = [];
   for (const [key, metas] of Object.entries(state)) {
     if (key === myId || !Array.isArray(metas) || !metas.length) continue;
-    const m = metas[metas.length - 1] as Partial<PresenceMeta>;
+    // a person who left and came back can briefly have two entries: the one that joined last is the live one
+    const m = (metas as Partial<PresenceMeta>[]).reduce((best, x) => ((Number(x?.joinedAt) || 0) >= (Number(best?.joinedAt) || 0) ? x : best), metas[0] as Partial<PresenceMeta>);
     if (typeof m?.userId !== "string" || m.userId === myId || m.userId !== key) continue;   // an entry must be under its own person's key
     out.push({ userId: m.userId, sid: typeof m.sid === "string" ? m.sid.slice(0, 40) : "", name: String(m.name ?? "Guest").slice(0, 80), muted: !!m.muted, cameraOff: !!m.cameraOff, sharing: !!m.sharing, joinedAt: Number(m.joinedAt) || 0 });
   }
@@ -51,7 +52,7 @@ export function explain(message: string): string {
   const words: Record<string, string> = {
     MEETING_INVITEE_NOT_ALLOWED: "One of the people you chose cannot be invited to this kind of meeting.",
     MEETING_NEEDS_SOMEONE_TO_MEET: "Choose at least one person to meet.",
-    MEETING_TOO_MANY_PEOPLE: "A meeting can have you and up to five others.",
+    MEETING_TOO_MANY_PEOPLE: "A meeting can have you and up to eleven others.",
     MEETING_MENTOR_CANDIDATE_IS_ONE_TO_ONE: "A mentor and candidate meeting is between two people.",
     MEETING_TITLE_INVALID: "Give the meeting a title of up to 120 characters.",
     MEETING_ADMIN_ONLY: "Only an administrator can start this kind of meeting.",
@@ -59,6 +60,19 @@ export function explain(message: string): string {
     MEETING_END_IT_FIRST: "End the meeting before deleting it.",
     MEETING_NOT_A_MEMBER_OR_ENDED: "You are not in this meeting, or it has ended.",
     MEETING_SIGN_IN_REQUIRED: "Sign in first.",
+    MEETING_NOT_STARTED_YET: "This meeting has not started yet. You can come in from 15 minutes before it starts.",
+    MEETING_ENTRY_CLOSED: "This meeting is over, so nobody can come in any more.",
+    MEETING_ENTRY_REFUSED: "The host has not let you into this meeting.",
+    MEETING_LOCKED: "The host has locked this meeting, so nobody new can come in.",
+    MEETING_NOBODY_WAITING: "Nobody is waiting to be let in.",
+    MEETING_HOST_CANNOT_REMOVE_SELF: "You started this meeting, so you cannot remove yourself. Leave or end it instead.",
+    MEETING_HOST_MUTES_OTHERS: "You can mute other people, not yourself here. Use the microphone button.",
+    MEETING_TOO_MANY_OCCURRENCES: "A series can have up to 26 meetings.",
+    MEETING_DURATION_INVALID: "A meeting can be 5 minutes to 8 hours long.",
+    MEETING_TIMEZONE_INVALID: "That time zone is not recognised.",
+    MEETING_RECURRENCE_INVALID: "Check how often the meeting repeats.",
+    MEETING_START_IN_THE_PAST: "That time has already passed.",
+    MEETING_STARTS_OUT_OF_ORDER: "The meeting times must be in order.",
   };
   return (code && words[code]) || "That did not work. Please try again.";
 }
