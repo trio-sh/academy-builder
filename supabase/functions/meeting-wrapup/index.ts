@@ -25,6 +25,7 @@ const deps: Deps = {
     const ids = [...new Set([...(caps ?? []).map((c: { speaker_id: string | null }) => c.speaker_id), ...(adm ?? []).map((a: { user_id: string }) => a.user_id)].filter(Boolean))] as string[];
     const { data: profs } = ids.length ? await admin.from("profiles").select("id,first_name,last_name,email").in("id", ids) : { data: [] };
     const nm = new Map((profs ?? []).map((p: { id: string; first_name: string | null; last_name: string | null; email: string | null }) => [p.id, [p.first_name, p.last_name].filter(Boolean).join(" ").trim() || p.email?.split("@")[0] || "Speaker"]));
+    if (ids.length) { const { data: gs } = await admin.from("meeting_guests").select("guest_id,display_name").in("guest_id", ids); for (const g of gs ?? []) nm.set(g.guest_id, g.display_name); }       // guests have no account: their name is the one they gave
     return { host_id: m.host_id, title: m.title, kind: m.kind, notes: notes?.body ?? null, posted: !!m.wrapup_posted_at, emailed: !!m.wrapup_emailed_at,
       attendees: (adm ?? []).map((a: { user_id: string }) => String(nm.get(a.user_id) ?? "Attendee")), date: String(m.starts_at ?? m.created_at ?? "").slice(0, 10),
       lines: (caps ?? []).map((c: { speaker_id: string | null; body: string; spoken_at: string }) => ({ speaker: (c.speaker_id && nm.get(c.speaker_id)) || "Speaker", text: c.body, at: c.spoken_at })) };

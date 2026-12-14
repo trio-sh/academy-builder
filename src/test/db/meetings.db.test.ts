@@ -41,7 +41,7 @@ beforeAll(async () => {
     create or replace function realtime.topic() returns text language sql stable as $$ select nullif(current_setting('realtime.topic', true), '') $$;
     alter table realtime.messages enable row level security;
     grant usage on schema realtime to authenticated; grant select, insert on realtime.messages to authenticated;`);
-  for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
+  for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum", "20270265000000_meetings_guest_links"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
   A1 = await mkParticipant(c, tag(), "admin"); A2 = await mkParticipant(c, tag(), "admin");
   EMP1 = await mkParticipant(c, tag(), "employer"); EMP2 = await mkParticipant(c, tag(), "employer");
   MENT = await mkParticipant(c, tag(), "mentor"); MENT2 = await mkParticipant(c, tag(), "mentor");
@@ -174,7 +174,7 @@ describe("ending and deleting", () => {
 describe("what is sent through realtime", () => {
   it("the chat, the meeting's status, admissions, hands and mutes, and not the member list", async () => {
     await c.query(`do $$ begin if not exists (select 1 from pg_publication where pubname = 'supabase_realtime') then create publication supabase_realtime; end if; end $$`);
-    for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
+    for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum", "20270265000000_meetings_guest_links"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
     const t = (await c.query(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' and tablename like 'meeting%' order by 1`)).rows.map((r) => r.tablename);
     expect(t).toEqual(["meeting_admissions", "meeting_captions", "meeting_hands", "meeting_messages", "meeting_mutes", "meeting_notes", "meeting_transcript_consent", "meetings"]);          // the member list is not announced
   });

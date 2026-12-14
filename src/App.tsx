@@ -8,6 +8,7 @@ import { applyMeta } from "./lib/seo";
 import SiteContentEngine from "./components/siteContent/SiteContentEngine";
 import Meetings from "./pages/Meetings";
 import BoardForum from "./pages/BoardForum";
+import GuestJoin from "./pages/GuestJoin";
 import MeetingReminders from "./components/meeting/MeetingReminders";
 import MeetingRoom from "./pages/MeetingRoom";
 import { AuthProvider } from "@/contexts/AuthContext";
@@ -153,6 +154,8 @@ const App = () => (
 
             {/* Meetings: any signed-in person; who may be in a given meeting is decided by the database */}
             <Route path="/meetings" element={<ProtectedRoute><Meetings /></ProtectedRoute>} />
+            {/* a guest with a meeting link: no account, no sign-in; the link and the host decide */}
+            <Route path="/join/:id" element={<GuestJoin />} />
             <Route path="/board-forum" element={<ProtectedRoute allowedRoles={['admin']}><BoardForum /></ProtectedRoute>} />
             <Route path="/meet/:id" element={<ProtectedRoute><MeetingRoom /></ProtectedRoute>} />
 

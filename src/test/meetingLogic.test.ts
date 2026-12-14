@@ -5,11 +5,11 @@ const meta = (userId: string, over = {}) => ({ userId, sid: `s-${userId}`, name:
 
 describe("who may start what (what the screen offers; the database decides)", () => {
   it("offers each role its own kinds", () => {
-    expect(kindsFor("admin")).toEqual(["board", "admin_employer"]);
+    expect(kindsFor("admin")).toEqual(["board", "admin_employer", "open"]);
     expect(kindsFor("mentor")).toEqual(["mentor_candidate"]); expect(kindsFor("candidate")).toEqual(["mentor_candidate"]);
     for (const r of ["employer", "school_admin", null, undefined, "x"]) expect(kindsFor(r as string)).toEqual([]);
   });
-  it("has a label for every kind", () => { for (const k of ["board", "mentor_candidate", "admin_employer"] as const) expect(KIND_LABEL[k]).toBeTruthy(); });
+  it("has a label for every kind", () => { for (const k of ["board", "mentor_candidate", "admin_employer", "open"] as const) expect(KIND_LABEL[k]).toBeTruthy(); });
 });
 
 describe("perfect negotiation: exactly one of two people is polite", () => {
