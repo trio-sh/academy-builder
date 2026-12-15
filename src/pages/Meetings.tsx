@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { KIND_HELP, KIND_LABEL, explain, kindsFor, meetingLink, type MeetingKind } from "@/lib/meeting/logic";
+import { useIsBoard } from "@/lib/meeting/useIsBoard";
 import { sendMeetingEmail } from "@/lib/meeting/email";
 import { GuestLinkControls } from "@/components/meeting/GuestLinkControls";
 import { RECURRENCES, MAX_OCCURRENCES, browserZone, buildIcs, formatWhen, occurrences, reminderState, type Recurrence } from "@/lib/meeting/schedule";
@@ -27,7 +28,8 @@ function downloadIcs(rows: Row[], name: string) {
 export default function Meetings() {
   const { user, profile } = useAuth();
   const myId = user?.id ?? "";
-  const kinds = kindsFor(profile?.role);
+  const onBoard = useIsBoard(myId) === true;
+  const kinds = kindsFor(profile?.role, onBoard);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [kind, setKind] = useState<MeetingKind | "">("");
   const [title, setTitle] = useState("");
@@ -88,7 +90,7 @@ export default function Meetings() {
     const email = lookup.trim(); if (!/^\S+@\S+\.\S+$/.test(email)) return setLookupMsg("Type a full email address.");
     const { data } = await db.rpc("meeting_find_invitee", { p_kind: kind, p_email: email });
     const hit = ((data ?? []) as Invitable[])[0];
-    if (!hit) return setLookupMsg("No one with that address can be invited to this kind of meeting. They need an account on The 3rd Academy of the right kind (" + (kind === "board" ? "an administrator" : kind === "admin_employer" ? "an employer" : "your mentor or candidate") + ").");
+    if (!hit) return setLookupMsg("No one with that address can be invited to this kind of meeting. They need an account on The 3rd Academy of the right kind (" + (kind === "board" ? "an administrator or a board member" : kind === "admin_employer" ? "an employer" : "your mentor or candidate") + ").");
     setOptions((o) => (o.some((x) => x.user_id === hit.user_id) ? o : [...o, hit]));
     setChosen((c) => { const n = new Set(c); if (n.size < 11 && (kind !== "mentor_candidate" || n.size < 1)) n.add(hit.user_id); return n; });
     setLookup(""); setLookupMsg(`Added ${hit.label}.`);
@@ -102,7 +104,8 @@ export default function Meetings() {
     <div className="min-h-screen bg-slate-50 text-slate-900" data-testid="meetings-page">
       <header className="flex items-center gap-4 border-b bg-white px-6 py-3">
         <Video className="h-5 w-5 text-indigo-600" /><h1 className="font-serif text-xl">Meetings</h1>
-        <Link className="ml-auto text-sm underline" to={DESK[profile?.role ?? ""] ?? "/"}>Back to your desk</Link>
+        {onBoard && <Link data-testid="meetings-forum-link" className="ml-auto text-sm underline" to="/board-forum">Board forum</Link>}
+        <Link className={`${onBoard ? "" : "ml-auto "}text-sm underline`} to={DESK[profile?.role ?? ""] ?? "/"}>Back to your desk</Link>
       </header>
       <main className="mx-auto max-w-3xl space-y-8 p-6">
         {kinds.length > 0 && (

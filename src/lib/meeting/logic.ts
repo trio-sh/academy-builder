@@ -8,17 +8,17 @@ export const KIND_LABEL: Record<MeetingKind, string> = {
   open: "Meeting with guests (link)",
 };
 export const KIND_HELP: Record<MeetingKind, string> = {
-  board: "Administrators only.",
+  board: "The board: administrators and the board members they have added.",
   mentor_candidate: "One mentor and one candidate with an active assignment.",
   admin_employer: "An administrator with the employers they invite.",
   open: "Anyone you send the link to can join, without an account. You let each person in from a waiting room.",
 };
 
 /** which kinds a person may start, by their profile role (the database enforces the same; this only decides what the screen offers) */
-export function kindsFor(role: string | null | undefined): MeetingKind[] {
+export function kindsFor(role: string | null | undefined, onBoard = false): MeetingKind[] {
   if (role === "admin") return ["board", "admin_employer", "open"];
-  if (role === "mentor" || role === "candidate") return ["mentor_candidate"];
-  return [];
+  const own: MeetingKind[] = role === "mentor" || role === "candidate" ? ["mentor_candidate"] : [];
+  return onBoard ? ["board", ...own] : own;            // a board member who is not an administrator starts board meetings and nothing else of the administrator's
 }
 
 /** the one of two people who must give way when both start a negotiation at once (the call's "perfect negotiation" rule): decided the same way on both sides */
@@ -61,7 +61,7 @@ export function explain(message: string): string {
     MEETING_TOO_MANY_PEOPLE: "A meeting can have you and up to eleven others.",
     MEETING_MENTOR_CANDIDATE_IS_ONE_TO_ONE: "A mentor and candidate meeting is between two people.",
     MEETING_TITLE_INVALID: "Give the meeting a title of up to 120 characters.",
-    MEETING_ADMIN_ONLY: "Only an administrator can start this kind of meeting.",
+    MEETING_ADMIN_ONLY: "Only an administrator, or a board member for a board meeting, can start this kind of meeting.",
     MEETING_HOST_ONLY: "Only the person who started the meeting can do that.",
     MEETING_END_IT_FIRST: "End the meeting before deleting it.",
     MEETING_NOT_A_MEMBER_OR_ENDED: "You are not in this meeting, or it has ended.",
