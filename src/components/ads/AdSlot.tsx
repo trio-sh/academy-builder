@@ -3,7 +3,7 @@ import { useLocation } from "react-router-dom";
 import "@/components/ads/ads.css";
 import { AdCard } from "@/components/ads/AdCard";
 import { recordClick, recordSighting, useRuntime } from "@/components/ads/runtime";
-import { deviceStore, readFreq, readRecent, visitStore } from "@/lib/ads/frequency";
+import { deviceStore, pushRecent, readFreq, readRecent, visitStore } from "@/lib/ads/frequency";
 import { selectAd, type AdRecord } from "@/lib/ads/select";
 import { pageLean, pageTopic, slotForPath, type Placement } from "@/lib/ads/topics";
 
@@ -43,6 +43,9 @@ export function AdSlot({ placement, rotateMs = ROTATE_MS, className = "" }: { pl
     const id = window.setInterval(() => { if (typeof document === "undefined" || document.visibilityState === "visible") setTick((t) => t + 1); }, rotateMs);
     return () => window.clearInterval(id);
   }, [ready, rotateMs]);
+
+  // an ad that has been put on the page is remembered for the rotation, seen or not, so the next page takes a different one
+  useEffect(() => { if (choice?.ad) { try { pushRecent(visitStore, choice.ad.ad_id); } catch { /* nothing to do */ } } }, [choice]);
 
   // count one view when the ad has really been on screen (or at once where the browser cannot tell)
   useEffect(() => {

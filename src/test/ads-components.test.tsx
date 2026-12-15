@@ -16,7 +16,7 @@ import { AdSlot, RouteAdSlot } from "@/components/ads/AdSlot";
 import { AdPopup, POPUP_DELAY_MS, POPUP_STAY_MS, TYPING_QUIET_MS } from "@/components/ads/AdPopup";
 import { resetRuntime, setAds, setRuntime, startRuntime } from "@/components/ads/runtime";
 import type { AdRecord } from "@/lib/ads/select";
-import { FREQ_KEY, LIST_KEY, POPUP_KEY, RECENT_KEY, deviceStore, visitStore } from "@/lib/ads/frequency";
+import { readRecent, FREQ_KEY, LIST_KEY, POPUP_KEY, RECENT_KEY, deviceStore, visitStore } from "@/lib/ads/frequency";
 
 let n = 0;
 const ad = (o: Partial<AdRecord> = {}): AdRecord => ({ ad_id: `ad-${++n}`, headline: `Headline ${n}`, line: "A short line.", button_label: "Go and see", link: "/employers", image_url: null, image_alt: null, audience: "both", topics: [], placements: [], format: "both", priority: 50, status: "active", starts_at: null, ends_at: null, max_impressions: null, views: 0, clicks: 0, ...o });
@@ -90,6 +90,13 @@ describe("the reserved space", () => {
       act(() => cb([{ isIntersecting: true, intersectionRatio: 0.6 }])); act(() => { vi.advanceTimersByTime(300); }); expect(counted).toEqual([]);
       act(() => cb([{ isIntersecting: false, intersectionRatio: 0 }])); act(() => { vi.advanceTimersByTime(900); }); expect(counted).toEqual([]);          // scrolled away: not counted
       act(() => cb([{ isIntersecting: true, intersectionRatio: 0.9 }])); act(() => { vi.advanceTimersByTime(700); }); expect(counted).toEqual([["seen", "impression", "home-end"]]);
+    } finally { delete (window as any).IntersectionObserver; }
+  });
+  it("an ad put on the page is remembered for the rotation even when it was never scrolled into view, and is then not counted as a view", () => {
+    (window as any).IntersectionObserver = class { constructor() {} observe() {} disconnect() {} unobserve() {} };
+    try {
+      mount(<AdSlot placement="home-end" rotateMs={0} />); ready([ad({ ad_id: "below" })]);
+      expect(readRecent(visitStore)).toEqual(["below"]); expect(counted).toEqual([]);
     } finally { delete (window as any).IntersectionObserver; }
   });
   it("shows the ad that suits the page and the visitor: an employer sees employer ads only", () => {

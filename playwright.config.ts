@@ -58,6 +58,8 @@ const sharedUse = {
   },
 };
 
+const PORT = process.env.PW_PORT ?? "8080";
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,
@@ -67,7 +69,7 @@ export default defineConfig({
   reporter: "list",
   timeout: 60000,
   use: {
-    baseURL: "http://localhost:8080",
+    baseURL: `http://localhost:${PORT}`,
     trace: "on-first-retry",
     headless: true,
     screenshot: "only-on-failure",
@@ -176,6 +178,8 @@ export default defineConfig({
       },
       dependencies: ["setup"],
     },
+    // internal ads: browser sessions of their own (a fresh visit each, signed in as someone or not), made inside the tests from the saved sign-ins
+    { name: "ads-tests", testMatch: /ads-.*\.spec\.ts/, use: { ...sharedUse }, dependencies: ["setup"] },
     // the live dual-role accounts (CR-340); present only when the account script's credentials file is named
     ...(process.env.DUAL_CREDS ? [{ name: "dual-role-tests", testMatch: /dual-role-desks\.spec\.ts/, use: { ...sharedUse } }] : []),
   ],
@@ -183,8 +187,8 @@ export default defineConfig({
     // Bound to loopback explicitly. vite.config sets host "::", which
     // fails with EAFNOSUPPORT in containers without IPv6, and the only
     // address Playwright reaches it on is the loopback baseURL anyway.
-    command: "npm run dev -- --host 127.0.0.1",
-    url: "http://localhost:8080",
+    command: `npm run dev -- --host 127.0.0.1 --port ${PORT} --strictPort`,
+    url: `http://localhost:${PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 30000,
   },
