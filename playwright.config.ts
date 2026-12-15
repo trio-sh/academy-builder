@@ -178,6 +178,8 @@ export default defineConfig({
       },
       dependencies: ["setup"],
     },
+    // internal ads: browser sessions of their own (a fresh visit each, signed in as someone or not), made inside the tests from the saved sign-ins
+    { name: "ads-tests", testMatch: /ads-.*\.spec\.ts/, use: { ...sharedUse }, dependencies: ["setup"] },
     // the live dual-role accounts (CR-340); present only when the account script's credentials file is named
     ...(process.env.DUAL_CREDS ? [{ name: "dual-role-tests", testMatch: /dual-role-desks\.spec\.ts/, use: { ...sharedUse } }] : []),
   ],

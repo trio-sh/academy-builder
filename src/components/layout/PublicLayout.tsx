@@ -2,6 +2,7 @@ import { motion, useScroll, useTransform } from "framer-motion";
 import type { ReactNode } from "react";
 import { Header } from "@/components/layout/Header";
 import { Footer } from "@/components/layout/Footer";
+import { RouteAdSlot } from "@/components/ads/AdSlot";
 
 interface PublicLayoutProps {
   children: ReactNode;
@@ -28,7 +29,7 @@ export function PublicLayout({ children, mainClassName }: PublicLayoutProps) {
         style={{ scaleX }}
       />
       <Header />
-      <main className={mainClassName}>{children}</main>
+      <main className={mainClassName}>{children}<RouteAdSlot /></main>
       <Footer />
     </div>
   );

@@ -2,6 +2,7 @@ import { motion } from "framer-motion";
 import { Link } from "react-router-dom";
 import { Header } from "@/components/layout/Header";
 import { Footer } from "@/components/layout/Footer";
+import { RouteAdSlot } from "@/components/ads/AdSlot";
 import { Button } from "@/components/ui/button";
 import { todayStamp } from "@/lib/dateStamp";
 import { PageValueCards } from "@/components/ledger/PageFigures";
@@ -475,6 +476,7 @@ const Platform = () => {
         </div>
       </section>
 
+      <RouteAdSlot />
       <Footer />
     </div>
   );
