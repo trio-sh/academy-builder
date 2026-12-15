@@ -37,7 +37,7 @@ export default function AttendanceReport() {
         {rows === null && <p className="text-sm text-slate-600">Loading…</p>}
         {rows && rows.length === 0 && !error && <p className="text-sm text-slate-600" data-testid="att-empty">No attendance recorded in this period.</p>}
         {tab === "meetings" && groups.map((g) => (
-          <section key={g.meeting_id} data-testid="att-meeting" className="rounded-lg border bg-white p-3 text-sm">
+          <section key={g.meeting_id} data-testid="att-meeting" data-meeting-id={g.meeting_id} className="rounded-lg border bg-white p-3 text-sm">
             <h2 className="font-semibold">{g.title} <span className="ml-2 rounded bg-slate-100 px-2 py-0.5 text-xs font-normal">{KIND_LABEL[g.kind as keyof typeof KIND_LABEL] ?? g.kind}</span></h2>
             <div className="text-xs text-slate-500">{when(g.held_at)} · {g.people.length} present</div>
             <ul className="mt-2 divide-y">{g.people.map((p) => <li key={p.person_id} data-testid="att-person" className="flex flex-wrap gap-x-3 py-1"><span className="font-medium">{p.display_name}</span><span className="text-slate-500">{p.member_role === "host" ? "host" : p.is_guest ? "guest, no account" : "attended"}</span><span className="ml-auto text-slate-600">{new Date(p.first_joined_at).toLocaleTimeString()} to {new Date(p.left_at).toLocaleTimeString()} · {p.minutes} min</span></li>)}</ul>

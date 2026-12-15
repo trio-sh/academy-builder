@@ -26,7 +26,7 @@ beforeAll(async () => {
     create table if not exists realtime.messages (id uuid default gen_random_uuid(), topic text, extension text, payload jsonb, event text, private boolean default true);
     create or replace function realtime.topic() returns text language sql stable as $$ select nullif(current_setting('realtime.topic', true), '') $$;
     alter table realtime.messages enable row level security; grant usage on schema realtime to authenticated; grant select, insert on realtime.messages to authenticated;`);
-  for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum", "20270265000000_meetings_guest_links", "20270266000000_meetings_recording", "20270267000000_board_members", "20270268000000_meetings_attendance_and_reschedule"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
+  for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum", "20270265000000_meetings_guest_links", "20270266000000_meetings_recording", "20270267000000_board_members", "20270268000000_meetings_attendance_and_reschedule", "20270268100000_attendance_forget"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
   ADM = await mkParticipant(c, tag(), "admin"); ADM2 = await mkParticipant(c, tag(), "admin"); EMP = await mkParticipant(c, tag(), "employer"); STRANGER = await mkParticipant(c, tag(), "candidate");
 });
 afterAll(async () => { await c.end(); });
@@ -94,5 +94,22 @@ describe("moving and cancelling a scheduled meeting", () => {
     expect((await call(ADM, "meeting_cancel", id)).msg).toContain("MEETING_ALREADY_ENDED");
     const held = await board(soon()); await call(ADM, "meeting_attendance_ping", held); expect((await call(ADM, "meeting_cancel", held)).msg).toContain("MEETING_ALREADY_HELD");
     expect((await call(ADM, "meeting_cancel", await board())).msg).toContain("MEETING_NOT_SCHEDULED");
+  });
+});
+
+describe("removing the attendance of a deleted meeting", () => {
+  it("only an administrator, only for a meeting that no longer exists, and every use is logged", async () => {
+    const id = await board(); await call(ADM, "meeting_attendance_ping", id);
+    for (const u of [EMP, STRANGER]) expect((await call(u, "meeting_attendance_forget", id)).msg, u).toContain("ATTENDANCE_ADMIN_ONLY");
+    expect((await call(ADM2, "meeting_attendance_forget", id)).msg).toContain("ATTENDANCE_MEETING_STILL_EXISTS");           // the meeting is still there: the record stays
+    await call(ADM, "meeting_end", id); expect((await call(ADM2, "meeting_attendance_forget", id)).msg).toContain("ATTENDANCE_MEETING_STILL_EXISTS");
+    await call(ADM, "meeting_delete", id);
+    expect((await as(null, `select public.meeting_attendance_forget('${id}')`, "anon")).msg).toMatch(/permission denied/);
+    expect((await call(ADM2, "meeting_attendance_forget", id)).r).toBe(1);
+    expect((await c.query(`select count(*)::int n from public.meeting_attendance where meeting_id='${id}'`)).rows[0].n).toBe(0);
+    expect((await c.query(`select done_by::text d, meeting_title t, rows_removed r from public.meeting_attendance_audit where meeting_id='${id}'`)).rows).toEqual([{ d: ADM2, t: "Att", r: 1 }]);
+    expect((await call(ADM2, "meeting_attendance_forget", id)).r).toBe(0);                                                  // nothing left: nothing logged again
+    expect((await c.query(`select count(*)::int n from public.meeting_attendance_audit where meeting_id='${id}'`)).rows[0].n).toBe(1);
+    expect((await as(ADM, `select * from public.meeting_attendance_audit`)).msg).toMatch(/permission denied/);
   });
 });
