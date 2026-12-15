@@ -5,7 +5,7 @@
  * Connection set-up follows the "perfect negotiation" pattern, so two people joining at the same moment do not deadlock.
  */
 import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
-import { isPolite, peersFromPresence, type PresenceMeta } from "./logic";
+import { isPolite, peersFromPresence, sameRoom, type PresenceMeta } from "./logic";
 import { classify, newTracker, planFor, readStats, sizeBucket, step, worst, type Plan, type Quality, type Tracker } from "./quality";
 import { isReaction, type Reaction } from "./layout";
 
@@ -114,6 +114,9 @@ export class MeetingSession {
   private currentSid = new Map<string, { sid: string; at: number }>();
   /** people the database says are no longer in this meeting (removed, or never let in): no connection to them, and nothing they send is heard */
   private blocked = new Set<string>();
+  /** the breakout room I am in (null: the main room), and the room each other person says they are in */
+  private room: number | null = null;
+  private roomOf = new Map<string, number | null>();
   /** people the host has muted: their sound is switched off on this side (the host can mute but never unmute) */
   private silenced = new Set<string>();
   private trackers = new Map<string, Tracker>();
@@ -139,7 +142,7 @@ export class MeetingSession {
   get screenStream() { return this.screen; }
   subscribe(fn: () => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
   private bump() { this.version++; for (const l of this.listeners) l(); }
-  private meta(): PresenceMeta { return { userId: this.me.id, sid: this.sid, name: this.me.name, muted: this.muted || !this.hasMic, cameraOff: this.cameraOff || !this.hasCamera, sharing: this.sharing, joinedAt: this.joinedAt }; }
+  private meta(): PresenceMeta { return { userId: this.me.id, sid: this.sid, name: this.me.name, muted: this.muted || !this.hasMic, cameraOff: this.cameraOff || !this.hasCamera, sharing: this.sharing, joinedAt: this.joinedAt, room: this.room }; }
 
   signal(s: Signal) { void this.channel?.send({ type: "broadcast", event: "signal", payload: s }); }
 
@@ -161,7 +164,9 @@ export class MeetingSession {
 
   private onSync() {
     if (!this.channel || this.left) return;
-    const present = peersFromPresence(this.channel.presenceState(), this.me.id).filter((p) => !this.blocked.has(p.userId));
+    const everyone = peersFromPresence(this.channel.presenceState(), this.me.id).filter((p) => !this.blocked.has(p.userId));
+    this.roomOf = new Map(everyone.map((p) => [p.userId, p.room ?? null]));
+    const present = everyone.filter((p) => sameRoom(p.room, this.room));          // I am connected to the people in my own room only
     const ids = new Set(present.map((p) => p.userId));
     for (const p of present) {
       const known = this.currentSid.get(p.userId);
@@ -183,6 +188,7 @@ export class MeetingSession {
 
   private onSignal(sig: Signal) {
     if (this.left || !sig || sig.to !== this.me.id || typeof sig.from !== "string" || sig.from === this.me.id || this.blocked.has(sig.from)) return;
+    if (this.roomOf.has(sig.from) && !sameRoom(this.roomOf.get(sig.from), this.room)) return;         // someone in another breakout room
     const sid = typeof sig.sid === "string" ? sig.sid.slice(0, 40) : "";
     const at = typeof sig.at === "number" ? sig.at : 0;
     const known = this.currentSid.get(sig.from);
@@ -238,6 +244,9 @@ export class MeetingSession {
   }
   onConnection(id: string, state: RTCPeerConnectionState) { const p = this.peers.get(id); if (p) { p.connection = state; this.bump(); } }
 
+  /** go to a breakout room (1 and up), or back to the main room (null): the connections to the people of the room I left are closed at once, and the people of the new room are connected */
+  async setRoom(room: number | null) { if (sameRoom(room, this.room)) return; this.room = room; this.onSync(); await this.republish(); }
+  get currentRoom() { return this.room; }
   private async republish() { await this.channel?.track(this.meta()); this.bump(); }
   async setMuted(m: boolean) { this.muted = m; for (const t of this.o.local?.getAudioTracks() ?? []) t.enabled = !m; await this.republish(); }
   async setCameraOff(off: boolean) { this.cameraOff = off; for (const t of this.o.local?.getVideoTracks() ?? []) t.enabled = !off; await this.republish(); }
