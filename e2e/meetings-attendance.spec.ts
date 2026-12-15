@@ -35,9 +35,9 @@ test.describe("phase F", () => {
     expect((await get("admin", `meeting_members?select=user_id&meeting_id=eq.${id}`)).map((r: any) => r.user_id)).toContain(uid("candidate"));
     await a.page.getByTestId("meeting-join").click(); await expect(a.page.getByTestId("meeting-room")).toBeVisible({ timeout: 30000 });
     await join(c.page, id);
-    // about 35 seconds in the room: the server has been told every 30 seconds
+    // the server is told every 30 seconds; wait until its own count shows a minute for each person
     await expect.poll(async () => (await rpc("admin", "meeting_attendance_list", { p_meeting: id })).json?.length ?? 0, { timeout: 60000, intervals: [2000] }).toBe(2);
-    await a.page.waitForTimeout(34000);
+    await expect.poll(async () => ((await rpc("admin", "meeting_attendance_list", { p_meeting: id })).json as { minutes: number }[] | null)?.every((r) => r.minutes >= 1) ?? false, { timeout: 100000, intervals: [3000] }).toBe(true);        // both have been in the room for a minute by the server's count
     await c.page.getByTestId("ctl-leave").click(); await expect(c.page.getByText("You left the meeting")).toBeVisible({ timeout: 15000 });
     const list = (await rpc("admin", "meeting_attendance_list", { p_meeting: id })).json as { display_name: string; member_role: string; minutes: number; left_at: string }[];
     expect(list.map((r) => r.member_role).sort()).toEqual(["guest", "host"]); expect(list.every((r) => r.minutes >= 1)).toBe(true);
