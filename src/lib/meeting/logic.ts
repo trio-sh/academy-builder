@@ -24,7 +24,7 @@ export function kindsFor(role: string | null | undefined, onBoard = false): Meet
 /** the one of two people who must give way when both start a negotiation at once (the call's "perfect negotiation" rule): decided the same way on both sides */
 export const isPolite = (myId: string, peerId: string) => myId > peerId;
 
-export interface PresenceMeta { userId: string; /** a fresh value for each time someone joins, so a person who left and came back is a new connection, not the old one */ sid: string; name: string; muted: boolean; cameraOff: boolean; sharing: boolean; joinedAt: number }
+export interface PresenceMeta { userId: string; /** a fresh value for each time someone joins, so a person who left and came back is a new connection, not the old one */ sid: string; name: string; muted: boolean; cameraOff: boolean; sharing: boolean; joinedAt: number; /** the breakout room this person is in (1 and up), or null for the main room */ room?: number | null }
 
 /** the people on the call, from the channel's presence state, without me, newest entry for each person, in the order they joined */
 export function peersFromPresence(state: Record<string, unknown[]>, myId: string): PresenceMeta[] {
@@ -34,7 +34,7 @@ export function peersFromPresence(state: Record<string, unknown[]>, myId: string
     // a person who left and came back can briefly have two entries: the one that joined last is the live one
     const m = (metas as Partial<PresenceMeta>[]).reduce((best, x) => ((Number(x?.joinedAt) || 0) >= (Number(best?.joinedAt) || 0) ? x : best), metas[0] as Partial<PresenceMeta>);
     if (typeof m?.userId !== "string" || m.userId === myId || m.userId !== key) continue;   // an entry must be under its own person's key
-    out.push({ userId: m.userId, sid: typeof m.sid === "string" ? m.sid.slice(0, 40) : "", name: String(m.name ?? "Guest").slice(0, 80), muted: !!m.muted, cameraOff: !!m.cameraOff, sharing: !!m.sharing, joinedAt: Number(m.joinedAt) || 0 });
+    out.push({ userId: m.userId, sid: typeof m.sid === "string" ? m.sid.slice(0, 40) : "", name: String(m.name ?? "Guest").slice(0, 80), muted: !!m.muted, cameraOff: !!m.cameraOff, sharing: !!m.sharing, joinedAt: Number(m.joinedAt) || 0, room: Number.isInteger(m.room) && Number(m.room) >= 1 && Number(m.room) <= 10 ? Number(m.room) : null });
   }
   return out.sort((a, b) => a.joinedAt - b.joinedAt || a.userId.localeCompare(b.userId));
 }
@@ -82,3 +82,6 @@ export function explain(message: string): string {
   };
   return (code && words[code]) || "That did not work. Please try again.";
 }
+
+/** who is on the call with me: the people in the same room (the main room is a room too). A person whose room is not known yet counts as being in the main room. */
+export const sameRoom = (a: number | null | undefined, b: number | null | undefined) => (a ?? null) === (b ?? null);
