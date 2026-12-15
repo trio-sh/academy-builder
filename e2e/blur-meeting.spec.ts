@@ -16,7 +16,13 @@ test.afterEach(async () => { while (made.length) { const id = made.pop()!; await
 test.skip(!existsSync(`${tmpdir()}/t3a-person-camera.mjpeg`), "needs ffmpeg to make the fake camera clip");
 
 async function person(browser: Browser, who: string): Promise<{ ctx: BrowserContext; page: Page }> { const ctx = await browser.newContext({ storageState: `e2e/.auth/${who}.json`, permissions: ["camera", "microphone"] }); return { ctx, page: await ctx.newPage() }; }
-const newMeeting = async () => { const id = (await rpc("admin", "meeting_create_open", { p_title: "E2E blur", p_waiting_room: false })) as string; made.push(id); return id; };
+const newMeeting = async (page: Page) => {                                    // the administrator invites the test employer through the real screen
+  await page.goto("/meetings"); await expect(page.getByTestId("meetings-page")).toBeVisible({ timeout: 20000 });
+  await page.getByTestId("mt-kind").selectOption("admin_employer"); await page.getByTestId("mt-title").fill("E2E blur");
+  const emp = page.getByTestId("mt-people").locator("li", { hasText: "Test Employer" }).first(); await expect(emp).toBeVisible({ timeout: 15000 }); await emp.locator("input").check();
+  await page.getByTestId("mt-create").click(); await page.waitForURL(/\/meet\/[0-9a-f-]{36}$/, { timeout: 20000 });
+  const id = page.url().split("/").pop()!; made.push(id); return id;
+};
 
 /** how much fine detail a patch of a video's picture has (the average change between neighbouring pixels), for a patch given as fractions of the picture */
 const detail = (page: Page, selector: string, box: { x: number; y: number; w: number; h: number }) => page.evaluate(({ selector, box }) => {
@@ -40,7 +46,7 @@ test.describe("background blur", () => {
 
   test("before the call: the person stays sharp, the background goes soft, and it is remembered", async ({ browser }) => {
     test.setTimeout(150000);
-    const a = await person(browser, "admin"); const id = await newMeeting();
+    const a = await person(browser, "admin"); const id = await newMeeting(a.page);
     await a.page.goto(`/meet/${id}`); await expect(a.page.getByTestId("prejoin")).toBeVisible({ timeout: 20000 });
     await expect.poll(async () => detail(a.page, "[data-testid=prejoin-video]", BACKGROUND), { timeout: 20000 }).toBeGreaterThan(0);
     await settle(a.page); const plainBg = await detail(a.page, "[data-testid=prejoin-video]", BACKGROUND), plainFace = await detail(a.page, "[data-testid=prejoin-video]", PERSON);
@@ -62,7 +68,7 @@ test.describe("background blur", () => {
 
   test("in the call: the other person receives the blurred picture, the plain one again when it is off, the B key works, and a camera that is off stays off", async ({ browser }) => {
     test.setTimeout(240000);
-    const a = await person(browser, "admin"), e = await person(browser, "employer"); const id = await newMeeting();
+    const a = await person(browser, "admin"), e = await person(browser, "employer"); const id = await newMeeting(a.page);
     for (const p of [a, e]) { await p.page.goto(`/meet/${id}`); await p.page.getByTestId("meeting-join").click(); await expect(p.page.getByTestId("meeting-room")).toBeVisible({ timeout: 30000 }); }
     const remoteOfAdmin = "[data-connection]:not([data-connection='self']) video";                // what the employer receives of the administrator
     await expect(e.page.locator("[data-connection]:not([data-connection='self'])").first()).toHaveAttribute("data-connection", "connected", { timeout: 45000 });
