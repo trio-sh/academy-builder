@@ -16,6 +16,8 @@ export interface Deps {
   saveNotes: (meetingId: string, body: string) => Promise<void>;
   postToForum: (meetingId: string, title: string, body: string) => Promise<void>;       // must treat "already posted" as success
   emailSummary: (meetingId: string) => Promise<{ sent: number; attendees: number }>;
+  /** the server's housekeeping for recordings: close ones whose host went away, remove the files of expired ones */
+  sweepRecordings: () => Promise<void>;
   finish: (meetingId: string, status: "done" | "skipped" | "failed", posted: boolean, emailed: boolean) => Promise<void>;
 }
 export interface Outcome { meeting_id: string; status: "done" | "skipped" | "failed"; posted: boolean; emailed: boolean }
@@ -58,6 +60,7 @@ export async function handle(req: Request, d: Deps): Promise<Response> {
     const ids = await d.claim(asked ? 1 : 5, asked).catch(() => null);
     if (!ids) return json(500, { error: "claim_failed" });
     const results: Outcome[] = []; for (const id of ids) results.push(await wrapUp(id, d));
+    if (!asked) await d.sweepRecordings().catch(() => {});                       // the schedule's own run also tidies recordings; one failing never stops the notes
     return json(200, { results });
   }
   // a person: only the host, only for their own meeting

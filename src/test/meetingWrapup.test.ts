@@ -7,13 +7,13 @@ const lines = (n = 6) => Array.from({ length: n }, (_, i) => ({ speaker: i % 2 ?
 const base = (o: Partial<Loaded> = {}): Loaded => ({ host_id: "host", title: "Board review", kind: "board", lines: lines(), notes: null, posted: false, emailed: false, attendees: ["Ada", "Bo"], date: "2027-03-01", ...o });
 const GOOD = "Summary\n- They reviewed six items.\nDecisions\n- None\nAction items\n- None\nOpen questions\n- None";
 function mk(o: Partial<Deps> & { m?: Loaded | null; claimed?: string[]; server?: boolean } = {}) {
-  const log = { complete: 0, saved: [] as string[], posted: [] as string[], emailed: 0, finished: [] as any[], claims: [] as any[] };
+  const log = { swept: 0, complete: 0, saved: [] as string[], posted: [] as string[], emailed: 0, finished: [] as any[], claims: [] as any[] };
   const deps: Deps = {
     isServer: () => o.server ?? false, getUser: async () => ({ id: "host" }),
     claim: async (limit, meetingId) => { log.claims.push([limit, meetingId]); return o.claimed ?? (meetingId ? [meetingId] : [ID]); },
     load: async () => (o.m === undefined ? base() : o.m), complete: async () => { log.complete++; return GOOD; },
     saveNotes: async (_id, b) => { log.saved.push(b); }, postToForum: async (_id, t, b) => { log.posted.push(t + "|" + b); },
-    emailSummary: async () => { log.emailed++; return { sent: 2, attendees: 2 }; }, finish: async (id, status, posted, emailed) => { log.finished.push([id, status, posted, emailed]); }, ...o,
+    emailSummary: async () => { log.emailed++; return { sent: 2, attendees: 2 }; }, sweepRecordings: async () => { log.swept++; }, finish: async (id, status, posted, emailed) => { log.finished.push([id, status, posted, emailed]); }, ...o,
   };
   return { deps, log };
 }
@@ -68,6 +68,12 @@ describe("who may run it", () => {
     expect((await handle(req({ meeting_id: ID }), mk({ getUser: async () => null }).deps)).status).toBe(401);
     expect((await handle(req({ meeting_id: "nope" }), mk().deps)).status).toBe(400);
     expect((await handle(new Request("https://x.test/w", { method: "GET" }), mk().deps)).status).toBe(405);
+  });
+  it("the schedule's own run also tidies recordings (and a failure there never stops the notes); a host's run does not", async () => {
+    const s = mk({ server: true, claimed: [ID] }); await handle(req({}, null), s.deps); expect(s.log.swept).toBe(1);
+    const f = mk({ server: true, claimed: [ID], sweepRecordings: async () => { throw new Error("storage down"); } }); const r = await handle(req({}, null), f.deps); expect(r.status).toBe(200); expect((await r.json()).results.length).toBe(1);
+    const one = mk({ server: true }); await handle(req({ meeting_id: ID }, null), one.deps); expect(one.log.swept).toBe(0);
+    const h = mk(); await handle(req({ meeting_id: ID }), h.deps); expect(h.log.swept).toBe(0);
   });
   it("a host asking for a meeting that has nothing due does nothing", async () => {
     const { deps } = mk({ claimed: [] }); const r = await handle(req({ meeting_id: ID }), deps); expect((await r.json()).results).toEqual([]);
