@@ -8,6 +8,8 @@ describe("who may start what (what the screen offers; the database decides)", ()
     expect(kindsFor("admin")).toEqual(["board", "admin_employer", "open"]);
     expect(kindsFor("mentor")).toEqual(["mentor_candidate"]); expect(kindsFor("candidate")).toEqual(["mentor_candidate"]);
     for (const r of ["employer", "school_admin", null, undefined, "x"]) expect(kindsFor(r as string)).toEqual([]);
+    // a board member who is not an administrator gets the board meeting and nothing else of the administrator's
+    expect(kindsFor("employer", true)).toEqual(["board"]); expect(kindsFor("candidate", true)).toEqual(["board", "mentor_candidate"]); expect(kindsFor("admin", true)).toEqual(["board", "admin_employer", "open"]);
   });
   it("has a label for every kind", () => { for (const k of ["board", "mentor_candidate", "admin_employer", "open"] as const) expect(KIND_LABEL[k]).toBeTruthy(); });
 });

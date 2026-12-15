@@ -5,14 +5,16 @@ import { MessagesSquare, Trash2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { ensureRealtimeAuth } from "@/lib/meeting/session";
+import { useIsBoard } from "@/lib/meeting/useIsBoard";
 
 const db = supabase as unknown as { from: (t: string) => any; rpc: (f: string, a: Record<string, unknown>) => Promise<{ data: any; error: { message: string } | null }> };
 interface Post { post_id: number; parent_id: number | null; author_id: string | null; kind: "post" | "meeting_summary"; meeting_id: string | null; title: string | null; body: string; created_at: string }
-const say = (m: string) => (/FORUM_ADMIN_ONLY/.test(m) ? "Only administrators can use the Board forum." : /FORUM_AUTHOR_ONLY/.test(m) ? "You can only delete your own posts." : /FORUM_POST_INVALID/.test(m) ? "Write something, up to 8000 characters." : "That did not work. Try again.");
+const say = (m: string) => (/FORUM_ADMIN_ONLY/.test(m) ? "Only the board can use the Board forum." : /FORUM_AUTHOR_ONLY/.test(m) ? "You can only delete your own posts." : /FORUM_POST_INVALID/.test(m) ? "Write something, up to 8000 characters." : "That did not work. Try again.");
 
-/** the Board forum: administrators only. Meeting notes from board meetings are posted here by themselves. */
+/** the Board forum: the board only (administrators and the board members they added). Meeting notes from board meetings are posted here by themselves. */
 export default function BoardForum() {
   const { user } = useAuth();
+  const onBoard = useIsBoard(user?.id);
   const [posts, setPosts] = useState<Post[] | null>(null);
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const [draft, setDraft] = useState(""); const [title, setTitle] = useState("");
@@ -21,7 +23,7 @@ export default function BoardForum() {
     const { data } = await db.from("board_forum_posts").select("post_id,parent_id,author_id,kind,meeting_id,title,body,created_at").order("post_id", { ascending: false }).limit(300);
     const rows = (data ?? []) as Post[]; setPosts(rows);
     const ids = [...new Set(rows.map((r) => r.author_id).filter(Boolean))] as string[];
-    if (ids.length) { const { data: p } = await db.from("profiles").select("id,first_name,last_name,email").in("id", ids); setNames(new Map((p ?? []).map((x: any) => [x.id, [x.first_name, x.last_name].filter(Boolean).join(" ").trim() || x.email?.split("@")[0] || "Administrator"]))); }
+    if (ids.length) { const { data: p } = await db.rpc("board_roster", {}); setNames(new Map(((p ?? []) as { user_id: string; label: string }[]).map((x) => [x.user_id, x.label]))); }
   }, []);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
@@ -36,12 +38,14 @@ export default function BoardForum() {
   };
   const del = async (id: number) => { if (!window.confirm("Delete this post?")) return; const { error } = await db.rpc("board_forum_delete", { p_post: id }); if (error) toast.error(say(error.message)); else await load(); };
   const top = (posts ?? []).filter((p) => !p.parent_id); const repliesOf = (id: number) => (posts ?? []).filter((p) => p.parent_id === id).sort((a, b) => a.post_id - b.post_id);
-  const who = (p: Post) => (p.kind === "meeting_summary" ? "Meeting notes (automatic)" : p.author_id ? names.get(p.author_id) ?? "Administrator" : "Administrator");
+  const who = (p: Post) => (p.kind === "meeting_summary" ? "Meeting notes (automatic)" : p.author_id ? names.get(p.author_id) ?? "Board member" : "Board member");
+  if (onBoard === null) return <div className="min-h-screen bg-slate-50 p-6 text-sm text-slate-600">Loading…</div>;
+  if (!onBoard) return <div className="min-h-screen bg-slate-50 p-6" data-testid="board-forum-closed"><p className="text-sm text-slate-700">The Board forum is for the board. <Link className="underline" to="/">Back</Link></p></div>;
   return (
     <div className="min-h-screen bg-slate-50" data-testid="board-forum">
       <header className="border-b bg-white px-4 py-3"><div className="mx-auto flex max-w-3xl items-center gap-3"><MessagesSquare className="h-5 w-5 text-indigo-600" /><h1 className="text-lg font-semibold">Board forum</h1><span className="rounded bg-slate-100 px-2 py-0.5 text-xs">General</span><Link to="/dashboard/admin" className="ml-auto text-sm underline">Back to the dashboard</Link></div></header>
       <main className="mx-auto max-w-3xl space-y-4 p-4">
-        <p className="text-sm text-slate-600">Only administrators can see this. Notes from board meetings are posted here automatically after each meeting.</p>
+        <p className="text-sm text-slate-600">Only the board can see this. Notes from board meetings are posted here automatically after each meeting.</p>
         <form className="space-y-2 rounded-lg border bg-white p-3" onSubmit={async (e) => { e.preventDefault(); if (!draft.trim()) return; if (await post(draft, null, title.trim() || null)) { setDraft(""); setTitle(""); } }}>
           <input data-testid="forum-title" value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} placeholder="Title (optional)" className="w-full rounded border p-2 text-sm" />
           <textarea data-testid="forum-draft" value={draft} maxLength={8000} onChange={(e) => setDraft(e.target.value)} rows={3} placeholder="Write to the board" className="w-full rounded border p-2 text-sm" />
