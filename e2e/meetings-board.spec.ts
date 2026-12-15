@@ -4,16 +4,18 @@
  */
 import { test, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { Buffer } from "node:buffer";
 
 const SUPABASE = process.env.VITE_SUPABASE_URL ?? "https://tnjyywtulpdyackmwnca.supabase.co";
 const ANON = process.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? "sb_publishable_4B9I2p0hFbDzJeLxVthbMQ_5C59i2oV";
 const token = (who: string) => { const s = JSON.parse(readFileSync(`e2e/.auth/${who}.json`, "utf8")); for (const o of s.origins ?? []) for (const kv of o.localStorage ?? []) if (/auth-token$/.test(kv.name)) return JSON.parse(kv.value).access_token as string; throw new Error(`no ${who} session`); };
+const uid = (who: string) => JSON.parse(Buffer.from(token(who).split(".")[1], "base64url").toString()).sub as string;
 const rpc = async (who: string, fn: string, args: Record<string, unknown>) => { const r = await fetch(`${SUPABASE}/rest/v1/rpc/${fn}`, { method: "POST", headers: { apikey: ANON, Authorization: `Bearer ${token(who)}`, "Content-Type": "application/json" }, body: JSON.stringify(args) }); const t = await r.text(); return { status: r.status, body: t, json: (() => { try { return JSON.parse(t); } catch { return null; } })() }; };
 const get = async (who: string, path: string) => (await fetch(`${SUPABASE}/rest/v1/${path}`, { headers: { apikey: ANON, Authorization: `Bearer ${token(who)}` } })).json();
 async function person(browser: Browser, who: string): Promise<{ ctx: BrowserContext; page: Page }> { const ctx = await browser.newContext({ storageState: `e2e/.auth/${who}.json` }); return { ctx, page: await ctx.newPage() }; }
 
 const made: string[] = []; let candidateId = "";
-test.beforeEach(async () => { candidateId = (await get("candidate", "profiles?select=id&limit=1"))[0]?.id ?? ""; });
+test.beforeEach(async () => { candidateId = uid("candidate"); });
 test.afterEach(async () => {
   while (made.length) { const id = made.pop()!; await rpc("admin", "meeting_end", { p_meeting: id }); await rpc("admin", "meeting_delete", { p_meeting: id }); }
   if (candidateId) await rpc("admin", "board_member_remove", { p_user: candidateId });            // leave the test account as it was
@@ -22,7 +24,7 @@ test.afterEach(async () => {
 test.describe("the board flag", () => {
   test("an administrator adds a person by email; they get the Board forum and board meetings but not the administrator's screens; removal takes it away", async ({ browser }) => {
     test.setTimeout(240000);
-    const email: string = (await get("candidate", "profiles?select=email&limit=1"))[0].email;
+    const email: string = (await get("admin", `profiles?select=email&id=eq.${candidateId}`))[0].email;
     const a = await person(browser, "admin"), c = await person(browser, "candidate"), e = await person(browser, "employer");
     // before: the candidate is not on the board (the page is closed, the board meeting is not offered, the data is empty)
     await c.page.goto("/board-forum"); await expect(c.page.getByTestId("board-forum-closed")).toBeVisible({ timeout: 20000 });
