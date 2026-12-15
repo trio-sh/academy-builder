@@ -21,7 +21,7 @@ const newMeeting = async (page: Page) => {                                    //
   await page.getByTestId("mt-kind").selectOption("admin_employer"); await page.getByTestId("mt-title").fill("E2E blur");
   const emp = page.getByTestId("mt-people").locator("li", { hasText: "Test Employer" }).first(); await expect(emp).toBeVisible({ timeout: 15000 }); await emp.locator("input").check();
   await page.getByTestId("mt-create").click(); await page.waitForURL(/\/meet\/[0-9a-f-]{36}$/, { timeout: 20000 });
-  const id = page.url().split("/").pop()!; made.push(id); return id;
+  const id = page.url().split("/").pop()!; made.push(id); await rpc("admin", "meeting_set_waiting_room", { p_meeting: id, p_on: false }); return id;   // no waiting room: this test is about the picture
 };
 
 /** how much fine detail a patch of a video's picture has (the average change between neighbouring pixels), for a patch given as fractions of the picture */
