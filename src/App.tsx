@@ -9,6 +9,7 @@ import SiteContentEngine from "./components/siteContent/SiteContentEngine";
 import Meetings from "./pages/Meetings";
 import BoardForum from "./pages/BoardForum";
 import BoardMembers from "./pages/BoardMembers";
+import AttendanceReport from "./pages/AttendanceReport";
 import GuestJoin from "./pages/GuestJoin";
 import MeetingReminders from "./components/meeting/MeetingReminders";
 import { AdsRuntime } from "./components/ads/AdsRuntime";
@@ -160,6 +161,7 @@ const App = () => (
             {/* a guest with a meeting link: no account, no sign-in; the link and the host decide */}
             <Route path="/join/:id" element={<GuestJoin />} />
             <Route path="/board-forum" element={<ProtectedRoute><BoardForum /></ProtectedRoute>} />   {/* the board: the database decides who */}
+            <Route path="/meeting-attendance" element={<ProtectedRoute allowedRoles={['admin']}><AttendanceReport /></ProtectedRoute>} />
             <Route path="/board-members" element={<ProtectedRoute allowedRoles={['admin']}><BoardMembers /></ProtectedRoute>} />
             <Route path="/meet/:id" element={<ProtectedRoute><MeetingRoom /></ProtectedRoute>} />
 

@@ -59,8 +59,8 @@ const sharedUse = {
 };
 
 const PORT = process.env.PW_PORT ?? "8080";
-
 export default defineConfig({
+  globalTeardown: "./e2e/global-teardown.ts",
   testDir: "./e2e",
   fullyParallel: false,
   forbidOnly: !!process.env.CI,

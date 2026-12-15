@@ -3,9 +3,9 @@
  * and by the host when they end a meeting (for that meeting only). Each step is safe to repeat: notes are not made twice, the forum post is unique per meeting, the email is sent once. Nothing here touches the
  * network or Deno directly, so it is tested as plain code.
  */
-import { MIN_LINES, makeNotes, type Line } from "./notes.ts";
+import { MIN_LINES, makeNotes, type Line, type PollResult, type Presence } from "./notes.ts";
 
-export interface Loaded { host_id: string; title: string; kind: string; lines: Line[]; notes: string | null; posted: boolean; emailed: boolean; attendees: string[]; date: string }
+export interface Loaded { host_id: string; title: string; kind: string; lines: Line[]; notes: string | null; posted: boolean; emailed: boolean; attendees: string[]; present?: Presence[]; invited?: string[]; polls?: PollResult[]; date: string }
 export interface Deps {
   /** true for the server's own call (its schedule secret or its service key) */
   isServer: (req: Request) => boolean;
@@ -25,7 +25,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-client-info, x-wrapup-secret", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json", "Cache-Control": "no-store" } });
 
-export const forumBody = (notes: string) => `${notes}\n\n(Made automatically by AI from the meeting transcript. Check it before relying on it.)`;
+export const forumBody = (notes: string) => `${notes}\n\n(The attendance list and any poll results are recorded by the system. The rest was made automatically by AI from the meeting transcript: check it before relying on it.)`;
 
 export async function wrapUp(id: string, d: Deps): Promise<Outcome> {
   let posted = false, emailed = false;
@@ -35,7 +35,7 @@ export async function wrapUp(id: string, d: Deps): Promise<Outcome> {
     if (m.lines.length < MIN_LINES && !m.notes) { await d.finish(id, "skipped", false, false); return { meeting_id: id, status: "skipped", posted, emailed }; }
     let notes = m.notes;
     if (!notes) {
-      notes = await makeNotes(d.complete, { title: m.title, kind: m.kind, date: m.date, attendees: m.attendees }, m.lines);
+      notes = await makeNotes(d.complete, { title: m.title, kind: m.kind, date: m.date, attendees: m.attendees, present: m.present, invited: m.invited, polls: m.polls }, m.lines);
       if (!notes) throw new Error("no_notes");
       await d.saveNotes(id, notes);
     }

@@ -11,7 +11,7 @@ import { GuestLinkControls } from "@/components/meeting/GuestLinkControls";
 import { RECURRENCES, MAX_OCCURRENCES, browserZone, buildIcs, formatWhen, occurrences, reminderState, type Recurrence } from "@/lib/meeting/schedule";
 
 const db = supabase as unknown as { from: (t: string) => any; rpc: (f: string, a: Record<string, unknown>) => Promise<{ data: any; error: { message: string } | null }> };
-interface Row { meeting_id: string; kind: MeetingKind; title: string; host_id: string; status: "open" | "ended"; created_at: string; starts_at: string | null; duration_minutes: number | null; timezone: string | null; series_id: string | null; series_index: number | null; recurrence: string; waiting_room: boolean }
+interface Row { cancelled_at?: string | null; meeting_id: string; kind: MeetingKind; title: string; host_id: string; status: "open" | "ended"; created_at: string; starts_at: string | null; duration_minutes: number | null; timezone: string | null; series_id: string | null; series_index: number | null; recurrence: string; waiting_room: boolean }
 interface Invitable { user_id: string; label: string; role: string }
 const DESK: Record<string, string> = { admin: "/dashboard/admin", mentor: "/dashboard/mentor", candidate: "/dashboard/candidate", employer: "/dashboard/employer", school_admin: "/dashboard/school" };
 
@@ -46,7 +46,7 @@ export default function Meetings() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const { data } = await db.from("meetings").select("meeting_id,kind,title,host_id,status,created_at,starts_at,duration_minutes,timezone,series_id,series_index,recurrence,waiting_room").order("created_at", { ascending: false });
+    const { data } = await db.from("meetings").select("meeting_id,kind,title,host_id,status,created_at,starts_at,duration_minutes,timezone,series_id,series_index,recurrence,waiting_room,cancelled_at").order("created_at", { ascending: false });
     setRows(data ?? []);
   }, []);
   useEffect(() => { if (myId) void load(); }, [myId, load]);
@@ -55,7 +55,7 @@ export default function Meetings() {
     setChosen(new Set()); setOptions([]);
     if (!kind) return;
     let live = true;
-    db.rpc("meeting_invitable", { p_kind: kind }).then(({ data }) => { if (live) setOptions((data ?? []) as Invitable[]); });
+    db.rpc("meeting_invitable", { p_kind: kind }).then(({ data }) => { if (!live) return; const list = (data ?? []) as Invitable[]; setOptions(list); if (kind === "board") setChosen(new Set(list.slice(0, 11).map((x) => x.user_id))); });      // a board meeting invites the whole board unless the host unticks someone
     return () => { live = false; };
   }, [kind]);
 
@@ -96,6 +96,31 @@ export default function Meetings() {
     setLookup(""); setLookupMsg(`Added ${hit.label}.`);
   };
   const act = async (fn: string, id: string, ok: string) => { const { error: err } = await db.rpc(fn, { p_meeting: id }); if (err) toast.error(explain(err.message)); else { toast.success(ok); await load(); } };
+
+  const cancel = async (r: Row) => {
+    if (!window.confirm(`Cancel "${r.title}"?${r.kind === "open" ? "" : " Everyone invited will be emailed."}`)) return;
+    const { error: e } = await db.rpc("meeting_cancel", { p_meeting: r.meeting_id });
+    if (e) { if (/MEETING_ALREADY_HELD/.test(e.message)) return act("meeting_end", r.meeting_id, "Meeting ended"); return void toast.error(explain(e.message)); }       // people were already in it: it is ended, not cancelled
+    if (r.kind !== "open") { const m = await sendMeetingEmail(r.meeting_id, "meeting_cancelled"); (m.ok ? toast.success : toast.error)(m.message); }
+    toast.success("Meeting cancelled"); await load();
+  };
+  const [moving, setMoving] = useState<Row | null>(null);
+  const [mv, setMv] = useState({ date: "", time: "10:00", duration: 60, tz: browserZone(), mail: true }); const [mvError, setMvError] = useState<string | null>(null); const [mvBusy, setMvBusy] = useState(false);
+  const startMove = (r: Row) => {
+    const tz = r.timezone || browserZone(); const d = new Date(r.starts_at!);
+    const date = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(d); const time = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false }).format(d);
+    setMv({ date, time, duration: r.duration_minutes ?? 60, tz, mail: r.kind !== "open" }); setMvError(null); setMoving(r);
+  };
+  const saveMove = async (e: React.FormEvent) => {
+    e.preventDefault(); if (!moving) return; setMvError(null);
+    if (!mv.date) return setMvError("Choose the date.");
+    const start = occurrences({ date: mv.date, time: mv.time }, mv.tz, "none", 1)[0];
+    if (start.getTime() < Date.now() - 5 * 60000) return setMvError("That time has already passed.");
+    setMvBusy(true); const { error: err } = await db.rpc("meeting_reschedule", { p_meeting: moving.meeting_id, p_start: start.toISOString(), p_duration: mv.duration, p_timezone: mv.tz }); setMvBusy(false);
+    if (err) return setMvError(explain(err.message));
+    if (mv.mail && moving.kind !== "open") { const m = await sendMeetingEmail(moving.meeting_id, "meeting_updated"); (m.ok ? toast.success : toast.error)(m.message); }
+    toast.success("Time changed"); setMoving(null); await load();
+  };
 
   const viewerTz = browserZone();
   const open = (rows ?? []).filter((r) => r.status === "open").sort((a, b) => (a.starts_at ?? "~").localeCompare(b.starts_at ?? "~") || b.created_at.localeCompare(a.created_at)), ended = (rows ?? []).filter((r) => r.status === "ended");
@@ -140,7 +165,7 @@ export default function Meetings() {
                 {kind && options.length === 0 && <p className="text-slate-600">No one is available for this kind of meeting yet.</p>}
                 <ul className="max-h-48 space-y-1 overflow-y-auto" data-testid="mt-people">
                   {options.map((o) => <li key={o.user_id}><label className="flex items-center gap-2"><input type="checkbox" data-testid={`mt-person-${o.user_id}`} checked={chosen.has(o.user_id)} onChange={() => toggle(o.user_id)} />{o.label}<span className="text-xs text-slate-500">{o.role}</span></label></li>)}
-                </ul></fieldset>}
+                </ul>{kind === "board" && options.length > 0 && <p data-testid="mt-board-note" className="mt-1 text-xs text-slate-600">The whole board is invited and emailed unless you untick someone{options.length > 11 ? ". A meeting holds you and up to eleven others, so the first eleven are ticked." : "."}</p>}</fieldset>}
               {kind && <p data-testid="mt-transcript-note" className="text-xs text-slate-600">{kind === "open" ? "Captions and a transcript start off. You can turn them on in the call; everyone then sees a notice." : kind === "mentor_candidate" ? "Captions and a transcript are off for this kind of meeting unless both of you agree during the call." : kind === "board" ? "Captions and a transcript start on, and everyone sees a notice. When the meeting ends, notes are made by AI, posted to the Board forum and emailed to everyone who was in it. You can turn it off in the call." : "Captions and a transcript start on, and everyone sees a notice (each person can say no to their own words). When the meeting ends, notes are made by AI and emailed to everyone who was in it. You can turn it off in the call."}</p>}
               {kind !== "open" && <label className="flex items-center gap-2 text-sm"><input type="checkbox" data-testid="mt-email" checked={emailIt} onChange={(e) => setEmailIt(e.target.checked)} />Email the invitation (with a calendar file) to the people I invite</label>}
               {error && <p role="alert" data-testid="mt-error" className="text-sm text-red-700">{error}</p>}
@@ -150,6 +175,20 @@ export default function Meetings() {
 
         {linkFor && <section className="rounded-lg border bg-white p-4 text-slate-900" data-testid="meetings-link-panel"><GuestLinkControls meetingId={linkFor} tone="light" /></section>}
 
+        {moving && (
+          <section className="rounded-lg border bg-white p-4" data-testid="mt-move-panel">
+            <h2 className="mb-2 font-semibold">Change the time of "{moving.title}"</h2>
+            <form onSubmit={saveMove} className="grid max-w-xl grid-cols-2 gap-2 text-sm">
+              <label>Date<input data-testid="mv-date" type="date" className="w-full rounded border p-2" value={mv.date} onChange={(e) => setMv({ ...mv, date: e.target.value })} /></label>
+              <label>Time<input data-testid="mv-time" type="time" className="w-full rounded border p-2" value={mv.time} onChange={(e) => setMv({ ...mv, time: e.target.value })} /></label>
+              <label>Length (minutes)<input type="number" min={5} max={480} className="w-full rounded border p-2" value={mv.duration} onChange={(e) => setMv({ ...mv, duration: Number(e.target.value) || 60 })} /></label>
+              <label>Time zone<input className="w-full rounded border p-2" value={mv.tz} onChange={(e) => setMv({ ...mv, tz: e.target.value })} /></label>
+              {moving.kind !== "open" && <label className="col-span-2 flex items-center gap-2"><input type="checkbox" checked={mv.mail} onChange={(e) => setMv({ ...mv, mail: e.target.checked })} />Email everyone invited the new time</label>}
+              {mvError && <p role="alert" data-testid="mv-error" className="col-span-2 text-red-700">{mvError}</p>}
+              <div className="col-span-2 flex gap-3"><button data-testid="mv-save" disabled={mvBusy} className="rounded bg-indigo-600 px-4 py-2 font-semibold text-white disabled:opacity-50">Save the new time</button><button type="button" className="underline" onClick={() => setMoving(null)}>Close</button></div>
+            </form>
+          </section>)}
+
         <List title="Open and upcoming meetings" rows={open} myId={myId} viewerTz={viewerTz} empty="No open meetings.">
           {(r) => <><Link data-testid={`mt-open-${r.meeting_id}`} to={`/meet/${r.meeting_id}`} className="rounded bg-indigo-600 px-3 py-1 text-xs font-semibold text-white">Join</Link>
             <button className="text-xs underline" onClick={() => { void navigator.clipboard?.writeText(meetingLink(window.location.origin, r.meeting_id)); toast("Link copied"); }}><Copy className="mr-1 inline h-3 w-3" />Copy link</button>
@@ -157,7 +196,8 @@ export default function Meetings() {
             {r.series_id && series(r).length > 1 && <button data-testid={`mt-ics-series-${r.meeting_id}`} className="text-xs underline" onClick={() => downloadIcs(series(r), r.title)}>Whole series</button>}
             {r.host_id === myId && r.kind === "open" && <button data-testid={`mt-link-${r.meeting_id}`} className="text-xs underline" onClick={() => setLinkFor(linkFor === r.meeting_id ? null : r.meeting_id)}>Guest link</button>}
             {r.host_id === myId && r.kind !== "open" && <button data-testid={`mt-mail-${r.meeting_id}`} className="text-xs underline" onClick={async () => { const m = await sendMeetingEmail(r.meeting_id, "meeting_reminder"); (m.ok ? toast.success : toast.error)(m.message); }}>Email a reminder</button>}
-            {r.host_id === myId && <button data-testid={`mt-end-${r.meeting_id}`} className="text-xs underline" onClick={() => act("meeting_end", r.meeting_id, r.starts_at ? "Meeting cancelled" : "Meeting ended")}>{r.starts_at ? "Cancel" : "End"}</button>}</>}
+            {r.host_id === myId && r.starts_at && <button data-testid={`mt-move-${r.meeting_id}`} className="text-xs underline" onClick={() => startMove(r)}>Change time</button>}
+            {r.host_id === myId && <button data-testid={`mt-end-${r.meeting_id}`} className="text-xs underline" onClick={() => (r.starts_at ? void cancel(r) : void act("meeting_end", r.meeting_id, "Meeting ended"))}>{r.starts_at ? "Cancel" : "End"}</button>}</>}
         </List>
         <List title="Ended" rows={ended} myId={myId} viewerTz={viewerTz} empty="Nothing here yet.">
           {(r) => r.host_id === myId ? <button data-testid={`mt-delete-${r.meeting_id}`} className="text-xs text-red-700 underline" onClick={() => act("meeting_delete", r.meeting_id, "Meeting deleted")}><Trash2 className="mr-1 inline h-3 w-3" />Delete</button> : null}
@@ -174,7 +214,7 @@ function List({ title, rows, empty, myId, viewerTz, children }: { title: string;
         <ul className="divide-y rounded-lg border bg-white">{rows.map((r) => (
           <li key={r.meeting_id} data-testid="mt-row" className="flex flex-wrap items-center gap-3 p-3 text-sm">
             <span className="font-medium">{r.title}</span><span className="rounded bg-slate-100 px-2 py-0.5 text-xs">{KIND_LABEL[r.kind]}</span>
-            <span className="text-xs text-slate-500" data-testid="mt-when">{r.starts_at ? formatWhen(r.starts_at, viewerTz, r.timezone) : new Date(r.created_at).toLocaleString()}{r.series_id ? ` · meeting ${r.series_index} of a series` : ""}{r.host_id === myId ? " · you started it" : ""}</span>
+            {r.cancelled_at && <span data-testid="mt-cancelled" className="rounded bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">Cancelled</span>}<span className="text-xs text-slate-500" data-testid="mt-when">{r.starts_at ? formatWhen(r.starts_at, viewerTz, r.timezone) : new Date(r.created_at).toLocaleString()}{r.series_id ? ` · meeting ${r.series_index} of a series` : ""}{r.host_id === myId ? " · you started it" : ""}</span>
             {r.starts_at && r.status === "open" && ["soon", "now"].includes(reminderState(r.starts_at, r.duration_minutes)) && <span data-testid="mt-soon" className="rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">{reminderState(r.starts_at, r.duration_minutes) === "now" ? "On now" : "Starting soon"}</span>}
             <span className="ml-auto flex items-center gap-3">{children(r)}</span>
           </li>))}</ul>)}

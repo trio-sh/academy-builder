@@ -121,6 +121,8 @@ test.describe("meetings, phase 3", () => {
     // the notes are made by themselves when the meeting ends (the real AI service), for everyone who was in it to read; the email step cannot send here (test addresses are never mailed)
     await expect(a.page.getByTestId("notes")).toBeVisible({ timeout: 120000 });
     await expect(a.page.getByTestId("notes")).toContainText(/Summary/i); await expect(a.page.getByTestId("notes")).toContainText(/Action items/i);
+    // the attendance section is written by the system from the room itself: both people, with their minutes
+    await expect(a.page.getByTestId("notes")).toContainText("In attendance"); await expect(a.page.getByTestId("notes")).toContainText("Test Admin"); await expect(a.page.getByTestId("notes")).toContainText("Test Employer"); await expect(a.page.getByTestId("notes")).toContainText(/\d+ min/);
     await expect(e.page.getByTestId("notes")).toBeVisible({ timeout: 30000 });
     expect((await get("admin", `meetings?meeting_id=eq.${id}&select=wrapup_status,wrapup_posted_at`))[0]).toMatchObject({ wrapup_posted_at: null });     // an employer meeting is not posted to the board forum
     // asked for again by hand too soon: refused

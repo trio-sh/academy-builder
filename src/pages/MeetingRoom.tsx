@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard, Captions, FileText, Circle, Film, Aperture } from "lucide-react";
+import { BarChart3, Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard, Captions, FileText, Circle, Film, Aperture } from "lucide-react";
 import { toast } from "sonner";
 import { useMeetingClient } from "@/components/meeting/MeetingClientContext";
+import { useAttendancePing } from "@/components/meeting/useAttendancePing";
 import { GuestLinkControls } from "@/components/meeting/GuestLinkControls";
 import { RecordingsPanel } from "@/components/meeting/RecordingsPanel";
+import { PollBar, PollsPanel } from "@/components/meeting/PollsPanel";
+import { usePolls } from "@/components/meeting/usePolls";
 import { useMeetingRecorder } from "@/components/meeting/useMeetingRecorder";
 import { useBackgroundBlur } from "@/components/meeting/useBackgroundBlur";
 import { LEVELS } from "@/lib/meeting/blur";
@@ -32,8 +35,10 @@ export default function MeetingRoom() {
   const valid = MEETING_ID.test(id);
   const st = useMeetingState(id, myId, valid && !!myId);
   const { meeting, members, admissions, hands, hostMuted, captions, consents, notes, recordings, recConsents, nameOf } = st;
+  const polls = usePolls(id, myId, valid && !!myId);
 
   const [flow, setFlow] = useState<Flow>("prejoin");
+  useAttendancePing(db, id, flow === "live");
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [relay, setRelay] = useState(true);
@@ -42,7 +47,7 @@ export default function MeetingRoom() {
   const pre = useRef<PreJoinResult | null>(null);
   const blur = useBackgroundBlur(() => session.current);
   const [chat, setChat] = useState<Chat[]>([]);
-  const [panel, setPanel] = useState<"chat" | "people" | "transcript" | "recordings" | null>("chat");
+  const [panel, setPanel] = useState<"chat" | "people" | "transcript" | "recordings" | "polls" | null>("chat");
   const [showCc, setShowCc] = useState(true);
   const [makingNotes, setMakingNotes] = useState(false);
   const [draft, setDraft] = useState("");
@@ -216,6 +221,7 @@ export default function MeetingRoom() {
       {meeting.wrapup_status === "failed" && !notes && <p data-testid="wrapup-failed" className="text-sm text-amber-200">The notes could not be made yet. They will be tried again shortly{isHost ? ", or you can make them yourself below" : ""}.</p>}
       {meeting.wrapup_posted_at && <p data-testid="wrapup-posted" className="text-sm text-slate-300">The notes were posted to the Board forum.{meeting.kind === "board" && <> <Link className="underline" to="/board-forum">Open the forum</Link></>}</p>}
       {isHost && notes && <button data-testid="notes-email" className="rounded bg-slate-700 px-3 py-1 text-xs" onClick={emailNotes}>{meeting.wrapup_emailed_at ? "Email the notes to the attendees again" : "Email the notes to the attendees"}</button>}
+      {!isGuest && polls.polls.length > 0 && <div className="w-full max-w-2xl rounded bg-white p-1 text-left text-slate-900" data-testid="ended-polls"><PollsPanel tone="light" state={polls} isHost={isHost} kind={meeting.kind} canVote={false} meetingOpen={false} /></div>}
       {!isGuest && recordings.length > 0 && <div className="w-full max-w-2xl rounded bg-white p-1 text-left text-slate-900" data-testid="ended-recordings"><RecordingsPanel tone="light" recordings={recordings} isHost={isHost} onChanged={() => void st.reload()} /></div>}
       {!isGuest && (lines.length > 0 || notes) && <div className="w-full max-w-2xl rounded bg-white p-1 text-left text-slate-900" data-testid="ended-transcript"><TranscriptPanel tone="light" lines={lines} notes={notes} isHost={isHost} busy={makingNotes} onMakeNotes={makeNotes} onDelete={deleteTranscript} onDownload={download} empty="" /></div>}
       <Link className="underline" to={home}>Your meetings</Link>
@@ -255,6 +261,7 @@ export default function MeetingRoom() {
         {!isGuest && <button className="ml-auto flex items-center gap-1 text-slate-300 hover:text-white" onClick={() => { void navigator.clipboard?.writeText(meetingLink(window.location.origin, id)); toast("Link copied"); }}><Copy className="h-4 w-4" />Copy link</button>}
       </header>
       {note && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="meeting-note">{note}</p>}
+      <PollBar poll={polls.polls.find((p) => p.status === "open")} voted={!!polls.mine.get(polls.polls.find((p) => p.status === "open")?.poll_id ?? "")?.length} panelOpen={panel === "polls"} onOpen={() => setPanel("polls")} />
       {blur.slow && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="blur-slow">Your computer is finding the blur hard to keep up with. If the picture looks jerky, turn the blur off.</p>}
       {!relay && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="meeting-no-relay">The relay service did not answer, so the call may not connect on strict networks.</p>}
       {isHost && waitingList.length > 0 && (
@@ -301,7 +308,9 @@ export default function MeetingRoom() {
         </div>
         {panel && (
           <aside className="flex w-80 shrink-0 flex-col border-l border-white/10 bg-slate-900" data-testid={`panel-${panel}`}>
-            {panel === "recordings" ? (
+            {panel === "polls" ? (
+              <PollsPanel state={polls} isHost={isHost} kind={meeting.kind} canVote={mine === "admitted"} meetingOpen={!ended} />
+            ) : panel === "recordings" ? (
               <RecordingsPanel recordings={recordings} isHost={isHost} onChanged={() => void st.reload()} />
             ) : panel === "transcript" ? (
               <TranscriptPanel lines={lines} notes={notes} isHost={isHost} busy={makingNotes} onMakeNotes={makeNotes} onDelete={deleteTranscript} onDownload={download} empty={meeting.transcribe ? "Nothing said yet." : "The transcript is off. The host can turn it on from the People panel."} />
@@ -372,6 +381,7 @@ export default function MeetingRoom() {
         </div>
         <Ctl testId="ctl-view" label={view === "gallery" ? "Speaker view (G)" : "Gallery view (G)"} off={false} active={view === "speaker"} onClick={toggleView}>{view === "gallery" ? <Presentation className="h-5 w-5" /> : <LayoutGrid className="h-5 w-5" />}</Ctl>
         <Ctl testId="ctl-fullscreen" label={fullscreen ? "Exit full screen (F)" : "Full screen (F)"} off={false} active={fullscreen} onClick={toggleFullscreen}>{fullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}</Ctl>
+        <Ctl testId="ctl-polls" label="Polls" off={false} active={panel === "polls"} onClick={() => setPanel(panel === "polls" ? null : "polls")}><span className="relative"><BarChart3 className="h-5 w-5" />{polls.polls.some((p) => p.status === "open") && <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-indigo-400" />}</span></Ctl>
         <Ctl testId="ctl-chat" label="Chat" off={false} active={panel === "chat"} onClick={() => setPanel(panel === "chat" ? null : "chat")}><span className="relative"><MessageSquare className="h-5 w-5" />{unread > 0 && panel !== "chat" && <span data-testid="chat-unread" className="absolute -right-2 -top-2 rounded-full bg-red-500 px-1 text-[10px]">{unread}</span>}</span></Ctl>
         <Ctl testId="ctl-cc" label={showCc ? "Hide captions" : "Show captions"} off={false} active={showCc && tstate.active} onClick={() => setShowCc((v) => !v)}><Captions className="h-5 w-5" /></Ctl>
         {isHost && <Ctl testId="ctl-record" label={rec.state === "recording" ? "Stop recording" : meeting.kind === "mentor_candidate" && !recAllAgreed ? "Recording needs everyone's agreement" : "Record the meeting"} off={false} active={rec.state === "recording"} disabled={rec.state === "starting" || rec.state === "stopping" || (rec.state === "off" && !recAllAgreed)} onClick={() => (rec.state === "recording" ? void rec.stop() : void rec.start())}><Circle className={`h-5 w-5 ${rec.state === "recording" ? "fill-red-500 text-red-500" : ""}`} /></Ctl>}

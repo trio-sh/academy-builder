@@ -22,16 +22,16 @@ const deps: Deps = {
   // the gateway (verify_jwt) has already checked the signature of a JWT; the server's own key is either the same string or a signed token whose role is service_role
   isServiceKey: (a) => { const t = a.replace(/^Bearer\s+/i, ""); if (same(t, SERVICE)) return true; try { const p = JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))); return p.role === "service_role"; } catch { return false; } },
   getUser: async (a) => { const { data } = await createClient(URL_, ANON, { global: { headers: { Authorization: a } }, auth: { persistSession: false } }).auth.getUser(); return data.user ? { id: data.user.id } : null; },
-  loadMeeting: async (id): Promise<LoadedMeeting | null> => {
-    const { data: m } = await admin.from("meetings").select("meeting_id,kind,title,host_id,status,waiting_room,series_id").eq("meeting_id", id).maybeSingle();
+  loadMeeting: async (id, only): Promise<LoadedMeeting | null> => {
+    const { data: m } = await admin.from("meetings").select("meeting_id,kind,title,host_id,status,waiting_room,series_id,cancelled_at").eq("meeting_id", id).maybeSingle();
     if (!m) return null;
-    const occQuery = m.series_id ? admin.from("meetings").select("meeting_id,starts_at,duration_minutes,timezone,series_index").eq("series_id", m.series_id).eq("host_id", m.host_id).eq("status", "open") : admin.from("meetings").select("meeting_id,starts_at,duration_minutes,timezone,series_index").eq("meeting_id", id);
+    const occQuery = m.series_id && !only ? admin.from("meetings").select("meeting_id,starts_at,duration_minutes,timezone,series_index,schedule_version").eq("series_id", m.series_id).eq("host_id", m.host_id).eq("status", "open") : admin.from("meetings").select("meeting_id,starts_at,duration_minutes,timezone,series_index,schedule_version").eq("meeting_id", id);
     const [{ data: occ }, { data: mem }] = await Promise.all([occQuery, admin.from("meeting_members").select("user_id,member_role").eq("meeting_id", id)]);
     const ids = [m.host_id, ...(mem ?? []).map((r: { user_id: string }) => r.user_id)];
     const { data: profs } = await admin.from("profiles").select("id,email,first_name,last_name,is_active").in("id", ids);
     const byId = new Map((profs ?? []).map((p: { id: string }) => [p.id, p]));
     const guests = (mem ?? []).filter((r: { member_role: string }) => r.member_role === "guest").map((r: { user_id: string }) => { const p = byId.get(r.user_id) as { email: string | null; is_active: boolean; first_name: string | null; last_name: string | null } | undefined; return { id: r.user_id, email: p?.is_active === false ? null : p?.email ?? null, name: nameOf(p) }; });
-    return { host_id: m.host_id, host_name: nameOf(byId.get(m.host_id) as never), status: m.status, guests, mail: { kind: m.kind, title: m.title, waiting_room: m.waiting_room, occurrences: occ ?? [] } };
+    return { host_id: m.host_id, host_name: nameOf(byId.get(m.host_id) as never), status: m.status, cancelled: !!m.cancelled_at, guests, mail: { kind: m.kind, title: m.title, waiting_room: m.waiting_room, occurrences: occ ?? [] } };
   },
   loadSummary: async (id): Promise<LoadedSummary | null> => {
     const { data: m } = await admin.from("meetings").select("meeting_id,kind,title,host_id").eq("meeting_id", id).maybeSingle();
