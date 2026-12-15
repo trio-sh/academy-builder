@@ -256,6 +256,16 @@ export class MeetingSession {
     this.bump();
   }
 
+  /** send this track as my camera from now on (a camera with its background blurred, or the plain one again); the caller keeps the old track and stops it when it is finished with it */
+  async setLocalVideoTrack(track: MediaStreamTrack) {
+    const local = this.o.local; if (!local) return;
+    track.enabled = !this.cameraOff;
+    for (const old of local.getVideoTracks()) local.removeTrack(old);
+    local.addTrack(track);
+    if (!this.sharing) await Promise.all([...this.links.values()].map((l) => l.replaceVideo(track)));
+    this.bump();
+  }
+
   async startShare() {
     if (this.sharing) return;
     const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });

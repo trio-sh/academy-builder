@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
 import { defineConfig, devices } from "@playwright/test";
 
 // Extract proxy from environment for Chromium to reach Supabase
@@ -38,6 +41,12 @@ const PROXY_CA_SPKI = [
   "L+/CZomxifpzjiAVG11S0bTbaTopj+c49s0rBjjSC6A=", // swp-ca-production
   "0KMCVL0z7YGtHqARRnTAzBN88j1iAyUWpWormDdohIY=", // swp-ca-staging
 ].join(",");
+
+// a still photograph of a person, played back as the fake camera (for the background blur tests): made once from e2e/fixtures/person.jpg with ffmpeg, if the machine has it
+const PERSON_CLIP = `${tmpdir()}/t3a-person-camera.mjpeg`;      // not under test-results, which Playwright empties when a run starts
+try {
+  if (!existsSync(PERSON_CLIP) && existsSync("e2e/fixtures/person.jpg")) { execFileSync("ffmpeg", ["-v", "error", "-y", "-loop", "1", "-i", "e2e/fixtures/person.jpg", "-t", "3", "-r", "10", "-c:v", "mjpeg", "-q:v", "3", PERSON_CLIP]); }
+} catch { /* without ffmpeg the blur tests skip themselves */ }
 
 const sharedUse = {
   ...devices["Desktop Chrome"],
@@ -154,6 +163,16 @@ export default defineConfig({
       use: {
         ...sharedUse,
         launchOptions: { ...sharedUse.launchOptions, args: [...(sharedUse.launchOptions.args ?? []), "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--auto-select-desktop-capture-source=Entire screen"] },
+      },
+      dependencies: ["setup"],
+    },
+    // the background blur: calls whose fake camera shows a photograph of a person, so the blur has someone to find
+    {
+      name: "blur-tests",
+      testMatch: /blur-.*\.spec\.ts/,
+      use: {
+        ...sharedUse,
+        launchOptions: { ...sharedUse.launchOptions, args: [...(sharedUse.launchOptions.args ?? []), "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${PERSON_CLIP}`] },
       },
       dependencies: ["setup"],
     },

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Mic, MicOff, Video, VideoOff } from "lucide-react";
 import { levelOf } from "@/lib/meeting/speaker";
+import { BackgroundBlur, LEVELS, loadPrefs, savePrefs, type BlurLevel, type EffectState } from "@/lib/meeting/blur";
 
-export interface PreJoinResult { stream: MediaStream | null; muted: boolean; cameraOff: boolean; note: string | null }
+/** `blur`: when the person chose a blurred background, the effect already running (the call carries on with it, so there is no moment with the plain picture) and the real camera track it reads from */
+export interface PreJoinResult { stream: MediaStream | null; muted: boolean; cameraOff: boolean; note: string | null; blur?: { effect: BackgroundBlur; raw: MediaStreamTrack; level: BlurLevel } | null }
 
 /** the screen before the call: your own picture, how loud you are, which camera and microphone, and whether to come in muted or with the camera off */
 export function PreJoin({ title, subtitle, busy, error, onJoin, joinLabel = "Join the meeting" }: { title: string; subtitle?: string | null; busy: boolean; error: string | null; onJoin: (r: PreJoinResult) => void; joinLabel?: string }) {
@@ -12,6 +14,9 @@ export function PreJoin({ title, subtitle, busy, error, onJoin, joinLabel = "Joi
   const [audioId, setAudioId] = useState(""); const [videoId, setVideoId] = useState("");
   const [muted, setMuted] = useState(false); const [cameraOff, setCameraOff] = useState(false);
   const [level, setLevel] = useState(0);
+  const [blurOn, setBlurOn] = useState(() => loadPrefs().on); const [blurLevel, setBlurLevel] = useState<BlurLevel>(() => loadPrefs().level);
+  const [effect, setEffect] = useState<BackgroundBlur | null>(null); const [effectState, setEffectState] = useState<EffectState | "off">("off");
+  const handedOver = useRef(false);
   const video = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
@@ -33,7 +38,15 @@ export function PreJoin({ title, subtitle, busy, error, onJoin, joinLabel = "Joi
   }, []);
 
   useEffect(() => { void open("", ""); return () => { /* the stream passes on to the call when joining; stopped in onJoin otherwise */ }; }, [open]);
-  useEffect(() => { if (video.current && video.current.srcObject !== stream) video.current.srcObject = stream; }, [stream]);
+  // the blurred background: made from the camera picture while this screen is open
+  useEffect(() => {
+    const raw = stream?.getVideoTracks()[0]; if (!blurOn || !raw) { setEffect(null); setEffectState("off"); return; }
+    setEffectState("loading"); const e = new BackgroundBlur({ source: raw, level: blurLevel, onState: (st) => setEffectState(st) }); setEffect(e);
+    return () => { if (!handedOver.current) e.stop(); };
+  }, [blurOn, stream]);        // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { effect?.setLevel(blurLevel); }, [blurLevel, effect]);
+  useEffect(() => { savePrefs({ on: blurOn, level: blurLevel }); }, [blurOn, blurLevel]);
+  useEffect(() => { const t = effect && effectState !== "unavailable" ? effect.track : null; const shown = t ? new MediaStream([t]) : stream; if (video.current && video.current.srcObject !== shown) video.current.srcObject = shown; }, [stream, effect, effectState]);
   useEffect(() => { for (const t of stream?.getAudioTracks() ?? []) t.enabled = !muted; }, [muted, stream]);
   useEffect(() => { for (const t of stream?.getVideoTracks() ?? []) t.enabled = !cameraOff; }, [cameraOff, stream]);
 
@@ -50,7 +63,16 @@ export function PreJoin({ title, subtitle, busy, error, onJoin, joinLabel = "Joi
   }, [stream]);
 
   const hasMic = !!stream?.getAudioTracks().length, hasCam = !!stream?.getVideoTracks().length;
-  const join = () => { onJoin({ stream, muted: muted || !hasMic, cameraOff: cameraOff || !hasCam, note }); };
+  const [joining, setJoining] = useState(false);
+  const join = async () => {
+    let out = stream; let blur: PreJoinResult["blur"] = null; let n = note;
+    if (effect && stream && blurOn) {
+      setJoining(true); const ok = await Promise.race([effect.ready, new Promise<boolean>((r) => setTimeout(() => r(false), 10000))]); setJoining(false);
+      if (ok) { handedOver.current = true; blur = { effect, raw: stream.getVideoTracks()[0], level: blurLevel }; out = new MediaStream([...stream.getAudioTracks(), effect.track]); }
+      else { effect.stop(); n = "The blurred background could not start, so you are joining with the plain picture. You can try again inside the call."; }
+    }
+    onJoin({ stream: out, muted: muted || !hasMic, cameraOff: cameraOff || !hasCam, note: n, blur });
+  };
   const sel = "w-full rounded bg-slate-800 px-2 py-1.5 text-sm text-white";
   return (
     <div className="grid min-h-screen place-items-center bg-slate-950 p-4 text-white" data-testid="prejoin">
@@ -77,8 +99,14 @@ export function PreJoin({ title, subtitle, busy, error, onJoin, joinLabel = "Joi
             <select data-testid="prejoin-mic-select" className={sel} value={audioId} disabled={!devices.audio.length} onChange={(e) => { setAudioId(e.target.value); void open(e.target.value, videoId); }}>{devices.audio.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Microphone ${i + 1}`}</option>)}</select></label>
           <label className="block text-sm"><span className="mb-1 block text-slate-300">Camera</span>
             <select data-testid="prejoin-camera-select" className={sel} value={videoId} disabled={!devices.video.length} onChange={(e) => { setVideoId(e.target.value); void open(audioId, e.target.value); }}>{devices.video.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>)}</select></label>
+          {hasCam && (
+            <div className="space-y-1 text-sm" data-testid="prejoin-blur-box">
+              <label className="flex items-center gap-2"><input type="checkbox" data-testid="prejoin-blur" checked={blurOn} onChange={(e) => setBlurOn(e.target.checked)} />Blur my background</label>
+              {blurOn && <div className="flex items-center gap-2"><select data-testid="prejoin-blur-level" className={sel} value={blurLevel} onChange={(e) => setBlurLevel(e.target.value as BlurLevel)}>{LEVELS.map((l) => <option key={l} value={l}>{l === "light" ? "Light blur" : "Strong blur"}</option>)}</select></div>}
+              {blurOn && <p data-testid="prejoin-blur-state" data-state={effectState} className="text-xs text-slate-400">{effectState === "loading" ? "Getting the blur ready…" : effectState === "unavailable" ? "The blur could not start on this computer." : "The blur is on. This happens on your own computer; the picture is not sent anywhere to make it."}</p>}
+            </div>)}
           {error && <p role="alert" data-testid="meeting-error" className="text-red-300">{error}</p>}
-          <button data-testid="meeting-join" disabled={busy} onClick={join} className="w-full rounded bg-indigo-600 px-5 py-2 font-semibold text-white disabled:opacity-50">{busy ? "Joining…" : joinLabel}</button>
+          <button data-testid="meeting-join" disabled={busy || joining} onClick={() => void join()} className="w-full rounded bg-indigo-600 px-5 py-2 font-semibold text-white disabled:opacity-50">{busy || joining ? "Joining…" : joinLabel}</button>
         </div>
       </div>
     </div>
