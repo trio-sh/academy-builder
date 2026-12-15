@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard, Captions, FileText, Circle, Film, Aperture } from "lucide-react";
 import { toast } from "sonner";
 import { useMeetingClient } from "@/components/meeting/MeetingClientContext";
+import { useAttendancePing } from "@/components/meeting/useAttendancePing";
 import { GuestLinkControls } from "@/components/meeting/GuestLinkControls";
 import { RecordingsPanel } from "@/components/meeting/RecordingsPanel";
 import { useMeetingRecorder } from "@/components/meeting/useMeetingRecorder";
@@ -34,6 +35,7 @@ export default function MeetingRoom() {
   const { meeting, members, admissions, hands, hostMuted, captions, consents, notes, recordings, recConsents, nameOf } = st;
 
   const [flow, setFlow] = useState<Flow>("prejoin");
+  useAttendancePing(db, id, flow === "live");
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [relay, setRelay] = useState(true);

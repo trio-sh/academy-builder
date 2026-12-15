@@ -154,6 +154,7 @@ const navItems = [
   { name: "Meetings", href: "/meetings", icon: MeetingsIcon },
   { name: "Board forum", href: "/board-forum", icon: ForumIcon },
   { name: "Board members", href: "/board-members", icon: Users },
+  { name: "Meeting attendance", href: "/meeting-attendance", icon: Users },
   { name: "Users", href: "/dashboard/admin/users", icon: Users },
   { name: "TalentVisa", href: "/dashboard/admin/talentvisa", icon: Award },
   { name: "Employers", href: "/dashboard/admin/employers", icon: Building2 },
