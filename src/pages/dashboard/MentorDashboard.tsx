@@ -23,6 +23,7 @@ import AcceptanceTests from "@/pages/dashboard/mentor/AcceptanceTests";
 import SourceApproval from "@/pages/dashboard/mentor/SourceApproval";
 import { GoogleAuthLink } from "@/components/GoogleAuthLink";
 import { Button } from "@/components/ui/button";
+import { ScheduleSessionButton } from "@/components/meeting/ScheduleSessionButton";
 import {
   DashboardLayout,
   type DashboardNavItem,
@@ -2084,6 +2085,7 @@ const MenteeDetail = () => {
                 <Star className="w-4 h-4 mr-1" /> Dimensions
               </Button>
             </Link>
+            <ScheduleSessionButton candidateUserId={profile?.id} candidateName={[profile?.first_name, profile?.last_name].filter(Boolean).join(" ") || "your candidate"} disabled={assignment.status !== "active"} />
             <Button size="sm" className="bg-purple-600 hover:bg-purple-500" onClick={() => openModal(assignment.id, assignment.candidate_id)}>
               <ClipboardCheck className="w-4 h-4 mr-1" /> Begin Observation
             </Button>
