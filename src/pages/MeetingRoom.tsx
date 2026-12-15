@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard, Captions, FileText, Circle, Film, Aperture } from "lucide-react";
+import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard, Captions, FileText, Circle, Film, Aperture, DoorOpen } from "lucide-react";
 import { toast } from "sonner";
 import { useMeetingClient } from "@/components/meeting/MeetingClientContext";
 import { useAttendancePing } from "@/components/meeting/useAttendancePing";
+import { useBreakouts } from "@/components/meeting/useBreakouts";
+import { BreakoutBanner, BreakoutPanel } from "@/components/meeting/BreakoutControls";
+import { myRoom } from "@/lib/meeting/breakouts";
 import { GuestLinkControls } from "@/components/meeting/GuestLinkControls";
 import { RecordingsPanel } from "@/components/meeting/RecordingsPanel";
 import { useMeetingRecorder } from "@/components/meeting/useMeetingRecorder";
@@ -58,6 +61,13 @@ export default function MeetingRoom() {
   const room = useRef<HTMLDivElement>(null);
   const isHost = meeting?.host_id === myId;
   const mine = admissions.get(myId);
+  // breakout rooms: the database says which room I am in; the call connects me to the people of that room only
+  const bo = useBreakouts(id, flow === "live");
+  const boRoom = myRoom(bo.open, bo.names, bo.assignments, myId);
+  useEffect(() => { void session.current?.setRoom(boRoom); }, [boRoom, flow]);
+  const [showBo, setShowBo] = useState(false);
+  const boWasOpen = useRef<boolean | null>(null);
+  useEffect(() => { if (!bo.loaded) return; if (boWasOpen.current !== null && boWasOpen.current !== bo.open) toast(bo.open ? "Breakout rooms are open." : "Breakout rooms are closed. Everyone is back in the main room."); boWasOpen.current = bo.open; }, [bo.open, bo.loaded]);
   const amHostMuted = hostMuted.has(myId);
   const raised = hands.findIndex((h) => h.user_id === myId);
 
@@ -249,7 +259,7 @@ export default function MeetingRoom() {
   const overall = s?.overall ?? "good";
 
   return (
-    <div ref={room} className="flex h-screen flex-col bg-slate-950 text-white" data-testid="meeting-room">
+    <div ref={room} className="relative flex h-screen flex-col bg-slate-950 text-white" data-testid="meeting-room">
       <header className="flex flex-wrap items-center gap-3 border-b border-white/10 px-4 py-2 text-sm">
         <span className="font-semibold">{meeting.title}</span><span className="text-slate-400">{KIND_LABEL[meeting.kind]}</span>
         {meeting.locked && <span data-testid="locked-badge" className="flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-xs text-amber-200"><Lock className="h-3 w-3" />Locked</span>}
@@ -257,6 +267,8 @@ export default function MeetingRoom() {
         {!isGuest && <button className="ml-auto flex items-center gap-1 text-slate-300 hover:text-white" onClick={() => { void navigator.clipboard?.writeText(meetingLink(window.location.origin, id)); toast("Link copied"); }}><Copy className="h-4 w-4" />Copy link</button>}
       </header>
       {note && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="meeting-note">{note}</p>}
+      <BreakoutBanner meetingId={id} me={myId} state={bo} />
+      {isHost && showBo && <BreakoutPanel meetingId={id} hostId={myId} state={bo} people={members.filter((m) => admissions.get(m.user_id) === "admitted").map((m) => ({ user_id: m.user_id, name: m.user_id === myId ? myName : m.name }))} onClose={() => setShowBo(false)} />}
       {blur.slow && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="blur-slow">Your computer is finding the blur hard to keep up with. If the picture looks jerky, turn the blur off.</p>}
       {!relay && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="meeting-no-relay">The relay service did not answer, so the call may not connect on strict networks.</p>}
       {isHost && waitingList.length > 0 && (
@@ -380,6 +392,7 @@ export default function MeetingRoom() {
         {!isGuest && (recordings.length > 0 || isHost) && <Ctl testId="ctl-recordings" label="Recordings" off={false} active={panel === "recordings"} onClick={() => setPanel(panel === "recordings" ? null : "recordings")}><Film className="h-5 w-5" /></Ctl>}
         {!isGuest && <Ctl testId="ctl-transcript" label="Transcript and notes" off={false} active={panel === "transcript"} onClick={() => setPanel(panel === "transcript" ? null : "transcript")}><FileText className="h-5 w-5" /></Ctl>}
         <Ctl testId="ctl-people" label="People" off={false} active={panel === "people"} onClick={() => setPanel(panel === "people" ? null : "people")}><span className="relative"><Users className="h-5 w-5" />{isHost && waitingList.length > 0 && <span data-testid="waiting-count" className="absolute -right-2 -top-2 rounded-full bg-amber-500 px-1 text-[10px] text-black">{waitingList.length}</span>}</span></Ctl>
+        {isHost && <Ctl testId="ctl-breakouts" label="Breakout rooms" off={false} active={showBo || bo.open} onClick={() => setShowBo((v) => !v)}><DoorOpen className="h-5 w-5" /></Ctl>}
         <Ctl testId="ctl-keys" label="Keyboard shortcuts" off={false} active={showKeys} onClick={() => setShowKeys((v) => !v)}><Keyboard className="h-5 w-5" /></Ctl>
         <button data-testid="ctl-leave" onClick={leave} className="ml-2 flex items-center gap-2 rounded bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600"><PhoneOff className="h-4 w-4" />Leave</button>
         {isHost && <button data-testid="ctl-end" onClick={endForAll} className="flex items-center gap-2 rounded bg-red-600 px-4 py-2 text-sm font-semibold hover:bg-red-500">End for everyone</button>}
