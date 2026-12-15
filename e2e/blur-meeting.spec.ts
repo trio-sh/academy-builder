@@ -84,8 +84,8 @@ test.describe("background blur", () => {
     await expect.poll(async () => detail(e.page, remoteOfAdmin, BACKGROUND), { timeout: 30000, intervals: [1000] }).toBeGreaterThan(plainBg * 0.7); await expect(a.page.getByTestId("blur-level")).toHaveCount(0);
     // and on again by key; then the camera off: the other side sees "camera off", and on again shows the blurred picture
     await a.page.keyboard.press("b"); await expect(a.page.getByTestId("ctl-blur")).toHaveAttribute("aria-label", /off/i, { timeout: 90000 });
-    await a.page.getByTestId("ctl-camera").click(); await expect(e.page.getByLabel("Camera off").first()).toBeVisible({ timeout: 20000 });
-    await a.page.getByTestId("ctl-camera").click(); await expect(e.page.getByLabel("Camera off")).toHaveCount(0, { timeout: 20000 });
+    await a.page.getByTestId("ctl-camera").click(); await expect(e.page.getByLabel("Camera off", { exact: true }).first()).toBeVisible({ timeout: 20000 });
+    await a.page.getByTestId("ctl-camera").click(); await expect(e.page.getByLabel("Camera off", { exact: true })).toHaveCount(0, { timeout: 20000 });
     await expect.poll(async () => detail(e.page, remoteOfAdmin, BACKGROUND), { timeout: 30000, intervals: [1000] }).toBeLessThan(plainBg * 0.5);
     // leaving ends the camera (no light left on): nothing is still capturing
     await a.page.getByTestId("ctl-leave").click(); await expect(a.page.getByText("You left the meeting")).toBeVisible({ timeout: 15000 });
