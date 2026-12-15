@@ -159,3 +159,31 @@ describe("the notes of a meeting, sent to everyone who was in it", () => {
     expect(r.status).toBe(502); expect(r.body).toEqual({ sent: 0, failed: ["Ada", "Bo"], skipped: 0 }); expect(JSON.stringify(r.body)).not.toContain("535");
   });
 });
+
+describe("a changed time and a cancellation", () => {
+  const moved = () => meeting({ mail: { kind: "board", title: "Board review", waiting_room: false, occurrences: [{ meeting_id: ID, starts_at: "2027-03-20T15:00:00Z", duration_minutes: 30, timezone: "Europe/London", series_index: null, schedule_version: 2 }] } });
+  it("the host sends a time-changed email to everyone invited: new time, the link, and a calendar file with the same event and a higher version so it replaces the earlier entry", async () => {
+    const { deps, sent, logs } = mk({ m: moved() }); const r = await out(await handle(req({ kind: "meeting_updated", meeting_id: ID }), deps));
+    expect(r.status).toBe(200); expect(r.body).toEqual({ sent: 2, failed: [], skipped: 0 });
+    expect(sent[0].subject).toMatch(/^Time changed: Board review/); expect(sent[0].html).toContain("changed the time"); expect(sent[0].html).toContain(`/meet/${ID}`); expect(sent[0].html).toContain("replaces the earlier entry");
+    const ics = sent[0].attachments![0]; expect(ics.contentType).toContain("method=PUBLISH"); expect(ics.content).toContain(`UID:${ID}@the3rdacademy.com`); expect(ics.content).toContain("SEQUENCE:2"); expect(ics.content).toContain("STATUS:CONFIRMED"); expect(ics.content).toContain("DTSTART:20270320T150000Z");
+    expect(logs.every((l) => l.kind === "meeting_updated" && l.status === "sent")).toBe(true);
+  });
+  it("a cancellation says so, has no join link, and its calendar file cancels the event", async () => {
+    const { deps, sent } = mk({ m: { ...moved(), status: "ended", cancelled: true } }); const r = await out(await handle(req({ kind: "meeting_cancelled", meeting_id: ID }), deps));
+    expect(r.status).toBe(200); expect(sent[0].subject).toMatch(/^Cancelled: Board review/); expect(sent[0].html).toContain("cancelled"); expect(sent[0].html).not.toContain("/meet/"); expect(sent[0].text).not.toContain("/meet/");
+    const ics = sent[0].attachments![0]; expect(ics.contentType).toContain("method=CANCEL"); expect(ics.content).toContain("METHOD:CANCEL"); expect(ics.content).toContain("STATUS:CANCELLED"); expect(ics.content).toContain(`UID:${ID}@the3rdacademy.com`);
+  });
+  it("only the host; a cancellation notice only for a meeting that is cancelled; a time change only for one still open; never to the server's raw sending", async () => {
+    expect((await out(await handle(req({ kind: "meeting_updated", meeting_id: ID }), mk({ m: { ...moved(), host_id: "other" } }).deps))).status).toBe(404);
+    expect((await out(await handle(req({ kind: "meeting_cancelled", meeting_id: ID }), mk({ m: moved() }).deps))).status).toBe(409);                              // open, not cancelled
+    expect((await out(await handle(req({ kind: "meeting_updated", meeting_id: ID }), mk({ m: { ...moved(), status: "ended" } }).deps))).status).toBe(409);
+    expect((await out(await handle(req({ kind: "meeting_updated", meeting_id: ID }, null), mk({ m: moved() }).deps))).status).toBe(401);
+    const asked: boolean[] = []; await handle(req({ kind: "meeting_updated", meeting_id: ID }), mk({ m: moved(), loadMeeting: async (_id, only) => { asked.push(!!only); return moved(); } }).deps); expect(asked).toEqual([true]);   // about this one meeting, not the whole series
+  });
+  it("what a person typed is escaped in these emails too, and the rate limits apply", async () => {
+    const { deps, sent } = mk({ m: { ...moved(), host_name: "<img src=x>", mail: { ...moved().mail, title: "A <script>x</script> B" } } }); await handle(req({ kind: "meeting_updated", meeting_id: ID }), deps);
+    expect(sent[0].html).not.toContain("<script>"); expect(sent[0].html).not.toContain("<img src=x>");
+    const limited = mk({ m: moved(), sentSince: async () => LIMIT_PER_MEETING_PER_HOUR }); expect((await out(await handle(req({ kind: "meeting_updated", meeting_id: ID }), limited.deps))).status).toBe(429); expect(limited.sent).toHaveLength(0);
+  });
+});

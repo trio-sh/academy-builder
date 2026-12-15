@@ -18,12 +18,15 @@ const deps: Deps = {
       admin.from("meeting_notes").select("made_at").eq("meeting_id", id).maybeSingle(),
     ]);
     const { data: adm } = await admin.from("meeting_admissions").select("user_id").eq("meeting_id", id).eq("status", "admitted");
-    const ids = [...new Set([...(caps ?? []).map((c: { speaker_id: string | null }) => c.speaker_id), ...(adm ?? []).map((a: { user_id: string }) => a.user_id)].filter(Boolean))] as string[];
+    const [{ data: att }, { data: mem }] = await Promise.all([admin.from("meeting_attendance").select("person_id,display_name,is_guest,member_role,first_joined_at,last_seen_at,left_at,seconds").eq("meeting_id", id).order("first_joined_at"), admin.from("meeting_members").select("user_id,member_role").eq("meeting_id", id)]);
+    const ids = [...new Set([...(caps ?? []).map((c: { speaker_id: string | null }) => c.speaker_id), ...(adm ?? []).map((a: { user_id: string }) => a.user_id), ...(mem ?? []).map((r: { user_id: string }) => r.user_id)].filter(Boolean))] as string[];
     const { data: profs } = ids.length ? await admin.from("profiles").select("id,first_name,last_name,email").in("id", ids) : { data: [] };
     const nm = new Map((profs ?? []).map((p: { id: string; first_name: string | null; last_name: string | null; email: string | null }) => [p.id, [p.first_name, p.last_name].filter(Boolean).join(" ").trim() || p.email?.split("@")[0] || "Speaker"]));
     if (ids.length) { const { data: gs } = await admin.from("meeting_guests").select("guest_id,display_name").in("guest_id", ids); for (const g of gs ?? []) nm.set(g.guest_id, g.display_name); }       // guests have no account: their name is the one they gave
     return { host_id: m.host_id, title: m.title, kind: m.kind, status: m.status, last_notes_at: notes?.made_at ?? null,
       attendees: (adm ?? []).map((a: { user_id: string }) => String(nm.get(a.user_id) ?? "Attendee")), date: String(m.starts_at ?? m.created_at ?? "").slice(0, 10),
+      present: (att ?? []).map((a: { display_name: string; is_guest: boolean; member_role: string; first_joined_at: string; last_seen_at: string; left_at: string | null; seconds: number }) => ({ name: a.display_name, role: a.member_role === "host" ? "host" as const : "guest" as const, isGuest: a.is_guest, joinedAt: a.first_joined_at, leftAt: a.left_at ?? a.last_seen_at, minutes: Math.floor((a.seconds + 30) / 60) })),
+      invited: (mem ?? []).map((r: { user_id: string }) => String(nm.get(r.user_id) ?? "Invited person")),
       lines: (caps ?? []).map((c: { speaker_id: string | null; body: string; spoken_at: string }) => ({ speaker: (c.speaker_id && nm.get(c.speaker_id)) || "Speaker", text: c.body, at: c.spoken_at })) };
   },
   complete: async (messages) => {

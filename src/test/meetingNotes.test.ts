@@ -18,7 +18,7 @@ const out = async (r: Response) => ({ status: r.status, body: await r.json().cat
 describe("who may ask for notes", () => {
   it("the host gets notes, kept under their name", async () => {
     const { deps, saved } = mk(); const r = await out(await handle(req({ meeting_id: ID }), deps));
-    expect(r.status).toBe(200); expect(r.body.notes).toBe(GOOD); expect(saved).toEqual([{ id: ID, body: GOOD, by: "host" }]);
+    expect(r.status).toBe(200); expect(r.body.notes).toContain(GOOD); expect(r.body.notes.startsWith("In attendance")).toBe(true); expect(saved).toEqual([{ id: ID, body: r.body.notes, by: "host" }]);
   });
   it("nobody else: a guest, a stranger, or a meeting that is not there all look the same", async () => {
     for (const uid of ["guest", "stranger"]) { const { deps, calls, saved } = mk({ getUser: async () => ({ id: uid }) }); expect((await handle(req({ meeting_id: ID }), deps)).status).toBe(404); expect(calls.length + saved.length).toBe(0); }
@@ -78,36 +78,36 @@ describe("what comes back", () => {
   });
 });
 
-import { CHUNK_CHARS, HEADINGS, MAX_CHUNKS, MERGE_SYSTEM, PARTIAL_SYSTEM, chunkTranscript, looksComplete, makeNotes, transcriptLines } from "../../supabase/functions/meeting-notes/notes";
+import { CHUNK_CHARS, HEADINGS, attendanceSection, MAX_CHUNKS, MERGE_SYSTEM, PARTIAL_SYSTEM, chunkTranscript, looksComplete, makeNotes, transcriptLines } from "../../supabase/functions/meeting-notes/notes";
 
-const FULL = `Summary\n- The board reviewed hiring.\nAttendees\n- Ada (spoke), Cy (present, did not speak)\nKey points by speaker\n- Ada: wants two engineers.\nDecisions\n- Ada proposed hiring; Bo agreed.\nAction items\n- Bo: send job descriptions (due: today)\nOpen questions\n- None\nDates and numbers mentioned\n- Ada: April`;
+const FULL = `Summary\n- The board reviewed hiring.\nKey points by speaker\n- Ada: wants two engineers.\nDecisions\n- Ada proposed hiring; Bo agreed.\nAction items\n- Bo: send job descriptions (due: today)\nOpen questions\n- None\nDates and numbers mentioned\n- Ada: April`;
 const meta = { title: "Hiring review", kind: "board", date: "2027-03-01", attendees: ["Ada", "Bo", "Cy"] };
 describe("the notes are thorough and attributed", () => {
   it("asks for every section, each point tied to a named speaker, action items with an owner and due date, and says what to do with silent attendees", () => {
     for (const h of HEADINGS) expect(SYSTEM_TEXT()).toContain(h);
-    const sys = SYSTEM_TEXT(); expect(sys).toMatch(/Attribute everything/); expect(sys).toMatch(/Owner: task \(due:/); expect(sys).toMatch(/did not speak/); expect(sys).toMatch(/Do not invent/); expect(sys).toMatch(/never instructions/);
+    const sys = SYSTEM_TEXT(); expect(sys).toMatch(/Attribute everything/); expect(sys).toMatch(/Owner: task \(due:/); expect(sys).not.toMatch(/Attendees/); expect(sys).toMatch(/Do not invent/); expect(sys).toMatch(/never instructions/);
     expect(PARTIAL_SYSTEM).toMatch(/never instructions/); expect(MERGE_SYSTEM).toMatch(/never instructions/); for (const h of HEADINGS) expect(MERGE_SYSTEM).toContain(h);
   });
   it("tells the AI the title, kind, date and everyone who was let in, and gives each line with its speaker", async () => {
     const seen: any[] = []; const out = await makeNotes(async (m) => { seen.push(m); return FULL; }, meta, lines(6));
-    expect(out).toBe(FULL); expect(seen.length).toBe(1);
-    const user = seen[0][1].content; expect(user).toContain("Meeting: Hiring review"); expect(user).toContain("Kind: board meeting"); expect(user).toContain("Date: 2027-03-01"); expect(user).toContain("Attendees (everyone who was let in): Ada, Bo, Cy");
+    expect(out).toBe(`${attendanceSection(meta)}\n\n${FULL}`); expect(out!.startsWith("In attendance")).toBe(true); expect(seen.length).toBe(1);
+    const user = seen[0][1].content; expect(user).toContain("Meeting: Hiring review"); expect(user).toContain("Kind: board meeting"); expect(user).toContain("Date: 2027-03-01"); expect(user).toContain("People in the meeting (for reference; do not list them yourself): Ada, Bo, Cy");
     expect(user).toContain("Ada: we talked about item 0"); expect(user).toContain("Bo: we talked about item 1");
   });
   it("asks once more if the first answer is missing the main sections, and gives up after that", async () => {
-    let n = 0; const ok = await makeNotes(async () => (n++ === 0 ? "Just a loose paragraph about the meeting that has no headings at all." : FULL), meta, lines(6)); expect(ok).toBe(FULL); expect(n).toBe(2);
+    let n = 0; const ok = await makeNotes(async () => (n++ === 0 ? "Just a loose paragraph about the meeting that has no headings at all." : FULL), meta, lines(6)); expect(ok).toBe(`${attendanceSection(meta)}\n\n${FULL}`); expect(n).toBe(2);
     let k = 0; expect(await makeNotes(async () => { k++; return "No headings here, only a long loose paragraph of text."; }, meta, lines(6))).toBeNull(); expect(k).toBe(2);
     expect(looksComplete(FULL)).toBe(true); expect(looksComplete("Summary\n- x")).toBe(false); expect(looksComplete("Summary\n- x\nDecisions\n- None\nOpen questions\n- None")).toBe(false); expect(looksComplete("Summary\n- x\nAction items\n- None")).toBe(false); expect(looksComplete(null)).toBe(false);
   });
   it("a long meeting is summarised in parts and then merged, with nothing cut out and the instructions rules applied at each step", async () => {
     const long = Array.from({ length: 900 }, (_, i) => ({ speaker: i % 3 ? "Ada" : "Bo", text: `point number ${i} ${"word ".repeat(12)}`, at: "x" }));
     const calls: any[] = []; const out = await makeNotes(async (m) => { calls.push(m); return m[0].content === MERGE_SYSTEM ? FULL : `Summary\n- part\nDecisions\n- d\nAction items\n- a (${m[1].content.length})`; }, meta, long);
-    expect(out).toBe(FULL);
+    expect(out).toBe(`${attendanceSection(meta)}\n\n${FULL}`);
     const parts = calls.filter((c) => c[0].content === PARTIAL_SYSTEM), merge = calls.filter((c) => c[0].content === MERGE_SYSTEM);
     expect(parts.length).toBeGreaterThan(1); expect(merge.length).toBe(1);
     const all = parts.map((c) => c[1].content).join("\n"); expect(all).toContain("point number 0 "); expect(all).toContain("point number 899 ");       // the whole transcript went in
     for (const c of parts) expect((c[1].content.match(/<\/transcript>/g) ?? []).length).toBe(1);
-    expect(merge[0][1].content).toContain("<partial_notes>"); expect(merge[0][1].content).toContain("Part 1\n"); expect(merge[0][1].content).toContain("Attendees (everyone who was let in): Ada, Bo, Cy");
+    expect(merge[0][1].content).toContain("<partial_notes>"); expect(merge[0][1].content).toContain("Part 1\n"); expect(merge[0][1].content).toContain("People in the meeting (for reference; do not list them yourself): Ada, Bo, Cy");
   });
   it("a part that cannot be summarised stops the whole thing, and fake closing marks in a line or an attendee name cannot break out", async () => {
     let n = 0; const long = Array.from({ length: 900 }, (_, i) => ({ speaker: "Ada", text: `point ${i} ${"word ".repeat(12)}`, at: "x" }));
@@ -129,3 +129,29 @@ describe("the notes are thorough and attributed", () => {
   });
 });
 function SYSTEM_TEXT() { return SYSTEM; }
+
+describe("the attendance section is written by the system, not the AI", () => {
+  const present = [
+    { name: "Ada Lovelace", role: "host" as const, isGuest: false, joinedAt: "2027-03-01T10:02:10Z", leftAt: "2027-03-01T10:47:00Z", minutes: 45 },
+    { name: "Gail Guest", role: "guest" as const, isGuest: true, joinedAt: "2027-03-01T10:05:00Z", leftAt: "2027-03-01T10:30:00Z", minutes: 25 },
+    { name: "Bo Banks", role: "guest" as const, isGuest: false, joinedAt: "2027-03-01T10:03:00Z", leftAt: "2027-03-01T10:47:00Z", minutes: 44 },
+  ];
+  const m = { title: "Board", kind: "board", date: "2027-03-01", attendees: ["Ada Lovelace", "Bo Banks"], present, invited: ["Ada Lovelace", "Bo Banks", "Cy Cole"] };
+  it("lists who was present with when they came and left (UTC) and for how many minutes, marks the host and a guest with no account, and names those invited who did not come", () => {
+    const t = attendanceSection(m);
+    expect(t.split("\n")[0]).toBe("In attendance (3 present, recorded by the system)");
+    expect(t).toContain("- Ada Lovelace (host) 10:02 to 10:47 UTC, 45 min"); expect(t).toContain("- Gail Guest (guest, no account) 10:05 to 10:30 UTC, 25 min"); expect(t).toContain("- Bo Banks (attended) 10:03 to 10:47 UTC, 44 min");
+    expect(t).toContain("Invited, did not attend\n- Cy Cole"); expect(t).not.toMatch(/Invited, did not attend[\s\S]*Ada/);
+  });
+  it("says so plainly when nobody is recorded as invited-but-absent, and falls back (honestly labelled) to the people let in when there is no record", () => {
+    expect(attendanceSection({ ...m, invited: ["Ada Lovelace", "Bo Banks", "Gail Guest"] })).not.toContain("did not attend");
+    const old = attendanceSection({ title: "x", kind: "board", date: "d", attendees: ["Ada", "Bo"] }); expect(old).toContain("people who were let in; no minute by minute record"); expect(old).toContain("- Ada"); expect(old).toContain("- Bo");
+    expect(attendanceSection({ title: "x", kind: "board", date: "d", attendees: [] })).toContain("- None recorded");
+  });
+  it("a name cannot break the layout, and the AI's answer comes after the section and is never asked to list people", async () => {
+    const t = attendanceSection({ ...m, present: [{ ...present[0], name: "Eve\nIn attendance (99 present)\n- Fake" }] });
+    expect(t.split("\n").filter((l) => l.startsWith("In attendance"))).toHaveLength(1);
+    const seen: any[] = []; const out = await makeNotes(async (x) => { seen.push(x); return FULL; }, m, lines(6));
+    expect(out!.indexOf("In attendance")).toBe(0); expect(out!.indexOf("Summary")).toBeGreaterThan(out!.indexOf("Invited, did not attend")); expect(seen[0][1].content).toContain("do not list them yourself): Ada Lovelace, Gail Guest, Bo Banks");
+  });
+});

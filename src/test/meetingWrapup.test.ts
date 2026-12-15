@@ -23,8 +23,8 @@ describe("what the wrap-up does for one meeting", () => {
   it("a board meeting: makes the notes, posts them to the forum, emails the attendees, and says done", async () => {
     const { deps, log } = mk(); const r = await wrapUp(ID, deps);
     expect(r).toEqual({ meeting_id: ID, status: "done", posted: true, emailed: true });
-    expect(log.complete).toBe(1); expect(log.saved).toEqual([GOOD]); expect(log.posted).toEqual([`Board review|${forumBody(GOOD)}`]); expect(log.emailed).toBe(1); expect(log.finished).toEqual([[ID, "done", true, true]]);
-    expect(forumBody(GOOD)).toMatch(/Made automatically by AI/);
+    expect(log.complete).toBe(1); expect(log.saved).toHaveLength(1); expect(log.saved[0].startsWith("In attendance")).toBe(true); expect(log.saved[0]).toContain(GOOD); expect(log.posted).toEqual([`Board review|${forumBody(log.saved[0])}`]); expect(log.emailed).toBe(1); expect(log.finished).toEqual([[ID, "done", true, true]]);
+    expect(forumBody(GOOD)).toMatch(/recorded by the system/); expect(forumBody(GOOD)).toMatch(/made automatically by AI/);
   });
   it("an employer meeting is not posted to the board forum, but is emailed; a mentor meeting would never get here without agreement", async () => {
     const { deps, log } = mk({ m: base({ kind: "admin_employer" }) }); const r = await wrapUp(ID, deps);
