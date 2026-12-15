@@ -58,6 +58,9 @@ const sharedUse = {
   },
 };
 
+// Several people (or agents) can work on this machine at once: each sets PW_PORT to a port of their own so a test run never lands on someone else's copy of the app (a server already on the port is reused).
+const PORT = process.env.PW_PORT ?? "8080";
+
 export default defineConfig({
   globalTeardown: "./e2e/global-teardown.ts",
   testDir: "./e2e",
@@ -68,7 +71,7 @@ export default defineConfig({
   reporter: "list",
   timeout: 60000,
   use: {
-    baseURL: "http://localhost:8080",
+    baseURL: `http://localhost:${PORT}`,
     trace: "on-first-retry",
     headless: true,
     screenshot: "only-on-failure",
@@ -184,8 +187,8 @@ export default defineConfig({
     // Bound to loopback explicitly. vite.config sets host "::", which
     // fails with EAFNOSUPPORT in containers without IPv6, and the only
     // address Playwright reaches it on is the loopback baseURL anyway.
-    command: "npm run dev -- --host 127.0.0.1",
-    url: "http://localhost:8080",
+    command: `npm run dev -- --host 127.0.0.1 --port ${PORT} --strictPort`,
+    url: `http://localhost:${PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 30000,
   },
