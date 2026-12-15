@@ -1,0 +1,11 @@
+/* Internal ads. The inline space has a fixed height, so the page never moves when an ad arrives, changes or goes: 184px where the card stacks (phones), 132px from 640px up. */
+.t3a-ad-slot { box-sizing: border-box; height: 184px; width: 100%; }
+.t3a-ad-slot[data-state="loading"] { visibility: hidden; }
+@media (min-width: 640px) { .t3a-ad-slot { height: 132px; } }
+.t3a-ad-card { box-sizing: border-box; height: 100%; overflow: hidden; }
+.t3a-ad-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+/* The pop-up: a small card at the lower left (the chat button holds the lower right). It slides in and out; with reduced motion it just appears and goes. */
+.t3a-ad-popup { position: fixed; z-index: 45; left: 16px; bottom: 16px; width: min(360px, calc(100vw - 32px)); transition: transform 260ms ease, opacity 260ms ease; transform: translateX(calc(-100% - 24px)); opacity: 0; }
+.t3a-ad-popup[data-state="open"] { transform: translateX(0); opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .t3a-ad-popup { transition: none; } }

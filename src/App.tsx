@@ -11,6 +11,7 @@ import BoardForum from "./pages/BoardForum";
 import BoardMembers from "./pages/BoardMembers";
 import GuestJoin from "./pages/GuestJoin";
 import MeetingReminders from "./components/meeting/MeetingReminders";
+import { AdsRuntime } from "./components/ads/AdsRuntime";
 import MeetingRoom from "./pages/MeetingRoom";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ProtectedRoute, PublicOnlyRoute } from "@/components/ProtectedRoute";
@@ -95,6 +96,7 @@ const App = () => (
           <SeoRoute />
           <SiteContentEngine />
           <MeetingReminders />
+          <AdsRuntime />
           <Routes>
             {/* Public routes */}
             <Route path="/" element={<Index />} />
