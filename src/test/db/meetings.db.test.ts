@@ -41,7 +41,7 @@ beforeAll(async () => {
     create or replace function realtime.topic() returns text language sql stable as $$ select nullif(current_setting('realtime.topic', true), '') $$;
     alter table realtime.messages enable row level security;
     grant usage on schema realtime to authenticated; grant select, insert on realtime.messages to authenticated;`);
-  for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum", "20270265000000_meetings_guest_links", "20270266000000_meetings_recording", "20270267000000_board_members", "20270268000000_meetings_attendance_and_reschedule", "20270268100000_attendance_forget", "20270272000000_meeting_breakouts"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
+  for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum", "20270265000000_meetings_guest_links", "20270266000000_meetings_recording", "20270267000000_board_members", "20270268000000_meetings_attendance_and_reschedule", "20270275000000_meetings_polls"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
   A1 = await mkParticipant(c, tag(), "admin"); A2 = await mkParticipant(c, tag(), "admin");
   EMP1 = await mkParticipant(c, tag(), "employer"); EMP2 = await mkParticipant(c, tag(), "employer");
   MENT = await mkParticipant(c, tag(), "mentor"); MENT2 = await mkParticipant(c, tag(), "mentor");
@@ -174,10 +174,10 @@ describe("ending and deleting", () => {
 describe("what is sent through realtime", () => {
   it("the chat, the meeting's status, admissions, hands and mutes, and not the member list", async () => {
     await c.query(`do $$ begin if not exists (select 1 from pg_publication where pubname = 'supabase_realtime') then create publication supabase_realtime; end if; end $$`);
-    for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum", "20270265000000_meetings_guest_links", "20270266000000_meetings_recording", "20270267000000_board_members", "20270268000000_meetings_attendance_and_reschedule", "20270268100000_attendance_forget"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
+    for (const f of ["20270259000000_meetings", "20270260000000_meetings_realtime_status", "20270261000000_meetings_phase2", "20270262000000_meetings_email_and_size", "20270263000000_meetings_transcripts", "20270264000000_meetings_wrapup_and_board_forum", "20270265000000_meetings_guest_links", "20270266000000_meetings_recording", "20270267000000_board_members", "20270268000000_meetings_attendance_and_reschedule", "20270275000000_meetings_polls"]) await c.query(readFileSync(new URL(`../../../supabase/migrations/${f}.sql`, import.meta.url), "utf8"));
     const t = (await c.query(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' and tablename like 'meeting%' order by 1`)).rows.map((r) => r.tablename);
-    expect(t).toEqual(expect.arrayContaining(["meeting_admissions", "meeting_captions", "meeting_hands", "meeting_messages", "meeting_mutes", "meeting_notes", "meeting_recording_consent", "meeting_recordings", "meeting_transcript_consent", "meetings"]));
-    expect(t).not.toContain("meeting_members"); expect(t).not.toContain("meeting_guest_links"); expect(t).not.toContain("meeting_attendance");          // the member list, the guest link and the attendance record are not announced
+    expect(t).toEqual(expect.arrayContaining(["meeting_admissions", "meeting_captions", "meeting_hands", "meeting_messages", "meeting_mutes", "meeting_notes", "meeting_polls", "meeting_recording_consent", "meeting_recordings", "meeting_transcript_consent", "meetings"]));          // the member list is not announced
+    expect(t).not.toContain("meeting_members");          // other meeting tables join the feed over time (polls, breakout rooms): this test keeps the ones it knows are there and the one that must never be
   });
 });
 

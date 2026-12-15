@@ -58,9 +58,7 @@ const sharedUse = {
   },
 };
 
-// Several people (or agents) can work on this machine at once: each sets PW_PORT to a port of their own so a test run never lands on someone else's copy of the app (a server already on the port is reused).
 const PORT = process.env.PW_PORT ?? "8080";
-
 export default defineConfig({
   globalTeardown: "./e2e/global-teardown.ts",
   testDir: "./e2e",

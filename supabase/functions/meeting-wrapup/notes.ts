@@ -33,7 +33,9 @@ export const MERGE_SYSTEM = [
 
 /** one person's recorded presence (written by the system from the room itself, never by the AI) */
 export interface Presence { name: string; role: "host" | "guest"; isGuest: boolean; joinedAt: string; leftAt: string; minutes: number }
-export interface Meta { title: string; kind: string; date: string; attendees: string[]; present?: Presence[]; invited?: string[] }
+/** one poll held in the meeting, with its counts (written by the system from the room itself; never names who voted, so the notes are safe to post and send) */
+export interface PollResult { question: string; options: string[]; counts: number[]; voters: number; multiple: boolean; anonymous: boolean; open: boolean }
+export interface Meta { title: string; kind: string; date: string; attendees: string[]; present?: Presence[]; invited?: string[]; polls?: PollResult[] }
 const KIND = (k: string) => (k === "board" ? "board meeting" : k === "admin_employer" ? "meeting between administrators and an employer" : k === "mentor_candidate" ? "mentor and candidate meeting" : "meeting");
 const oneLine = (v: string, n: number) => v.replace(/[\r\n]+/g, " ").replace(/<\/?\s*(transcript|partial_notes)\s*>/gi, "").slice(0, n);
 const people = (m: Meta) => (m.present?.length ? m.present.map((p) => p.name) : m.attendees);
@@ -46,6 +48,27 @@ export function attendanceSection(m: Meta): string {
   const rows = m.present.slice(0, 30).map((p) => `- ${name(p.name)} (${p.role === "host" ? "host" : p.isGuest ? "guest, no account" : "attended"}) ${hhmm(p.joinedAt)} to ${hhmm(p.leftAt)} UTC, ${p.minutes} min`);
   const gone = (m.invited ?? []).filter((n) => !m.present!.some((p) => p.name === n));
   return `In attendance (${m.present.length} present, recorded by the system)\n${rows.join("\n")}${gone.length ? `\nInvited, did not attend\n${gone.slice(0, 30).map((n) => `- ${name(n)}`).join("\n")}` : ""}`;
+}
+/** whole percents of the people who voted; a one-choice poll adds up to exactly 100 (largest remainder), a several-choices poll cannot. (The room shows the same figures: src/lib/meeting/polls.ts, tested to agree.) */
+export function pollPercentages(counts: number[], voters: number, multiple: boolean): number[] {
+  if (voters <= 0) return counts.map(() => 0);
+  const raw = counts.map((n) => Math.min(100, (Math.max(0, n) * 100) / voters));
+  if (multiple) return raw.map((x) => Math.round(x));
+  const floor = raw.map(Math.floor); let left = 100 - floor.reduce((a, b) => a + b, 0);
+  const order = raw.map((x, i) => ({ i, frac: x - Math.floor(x) })).sort((a, b) => b.frac - a.frac || a.i - b.i);
+  for (const o of order) { if (left <= 0) break; if (raw[o.i] > 0) { floor[o.i] += 1; left -= 1; } }
+  return floor;
+}
+/** the polls section, written by the system from the room's own record: each question, how people could choose, and the counts. Empty when the meeting held no poll. */
+export function pollsSection(polls: PollResult[] | undefined): string {
+  const list = (polls ?? []).filter((p) => p && Array.isArray(p.options) && p.options.length > 0).slice(0, 30);
+  if (!list.length) return "";
+  const blocks = list.map((p, i) => {
+    const pct = pollPercentages(p.counts, p.voters, p.multiple);
+    const how = `${p.multiple ? "several choices allowed" : "one choice"}, ${p.anonymous ? "anonymous" : "named"}, ${p.voters} ${p.voters === 1 ? "person" : "people"} voted, ${p.open ? "still open when these notes were made" : "final"}`;
+    return `${i + 1}. ${oneLine(p.question, 200) || "Untitled poll"} (${how})\n${p.options.slice(0, 8).map((o, j) => `   - ${oneLine(o, 100) || "Option"}: ${p.counts[j] ?? 0} (${pct[j] ?? 0}%)`).join("\n")}`;
+  });
+  return `Polls (${list.length}, recorded by the system)\n${blocks.join("\n")}`;
 }
 /** the transcript as speaker lines, whole (never cut) */
 export const transcriptLines = (lines: Line[]): string[] => lines.map((l) => `${oneLine(l.speaker, 60)}: ${oneLine(l.text, 1000)}`);
@@ -64,7 +87,9 @@ type Complete = (messages: { role: "system" | "user"; content: string }[]) => Pr
 /** makes the notes: one request for an ordinary meeting; parts then a merge for a long one; each asked again once if the answer is not usable. Returns null if no usable notes came back. */
 export async function makeNotes(complete: Complete, meta: Meta, lines: Line[]): Promise<string | null> {
   const body = await makeBody(complete, meta, lines);
-  return body === null ? null : `${attendanceSection(meta)}\n\n${body}`;
+  if (body === null) return null;
+  const polls = pollsSection(meta.polls);
+  return `${attendanceSection(meta)}\n\n${polls ? `${polls}\n\n` : ""}${body}`;
 }
 async function makeBody(complete: Complete, meta: Meta, lines: Line[]): Promise<string | null> {
   const tl = transcriptLines(lines); const whole = tl.join("\n");
