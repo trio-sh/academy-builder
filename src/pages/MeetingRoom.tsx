@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard, Captions, FileText, Circle, Film } from "lucide-react";
+import { Copy, Hand, LayoutGrid, Lock, LockOpen, Maximize, Mic, MicOff, Minimize, MonitorUp, MessageSquare, PhoneOff, Presentation, SmilePlus, Users, Video, VideoOff, Keyboard, Captions, FileText, Circle, Film, Aperture } from "lucide-react";
 import { toast } from "sonner";
 import { useMeetingClient } from "@/components/meeting/MeetingClientContext";
 import { GuestLinkControls } from "@/components/meeting/GuestLinkControls";
 import { RecordingsPanel } from "@/components/meeting/RecordingsPanel";
 import { useMeetingRecorder } from "@/components/meeting/useMeetingRecorder";
+import { useBackgroundBlur } from "@/components/meeting/useBackgroundBlur";
+import { LEVELS } from "@/lib/meeting/blur";
 import { VideoTile } from "@/components/meeting/VideoTile";
 import { PreJoin, type PreJoinResult } from "@/components/meeting/PreJoin";
 import { useMeetingState } from "@/components/meeting/useMeetingState";
@@ -38,6 +40,7 @@ export default function MeetingRoom() {
   const [, force] = useState(0);
   const session = useRef<MeetingSession | null>(null);
   const pre = useRef<PreJoinResult | null>(null);
+  const blur = useBackgroundBlur(() => session.current);
   const [chat, setChat] = useState<Chat[]>([]);
   const [panel, setPanel] = useState<"chat" | "people" | "transcript" | "recordings" | null>("chat");
   const [showCc, setShowCc] = useState(true);
@@ -85,9 +88,9 @@ export default function MeetingRoom() {
       await s.join(); session.current = s;
       if (pre.current.muted) await s.setMuted(true);
       if (pre.current.cameraOff) await s.setCameraOff(true);
-      setFlow("live");
-    } catch (e) { await s.leave(); setError((e as Error).message); setFlow("prejoin"); }
-  }, [id, myId, myName]);
+      blur.adopt(pre.current.blur); setFlow("live");
+    } catch (e) { await s.leave(); pre.current?.blur?.effect.stop(); setError((e as Error).message); setFlow("prejoin"); }
+  }, [id, myId, myName, blur.adopt]);
 
   const requestEntry = async (r: PreJoinResult) => {
     pre.current = r; setError(null); setFlow("entering");
@@ -101,7 +104,8 @@ export default function MeetingRoom() {
   // the database says I am out, or the meeting is over: leave the call at once
   useEffect(() => {
     if ((out || ended) && session.current) { void session.current.leave(); session.current = null; setFlow("left"); if (ended) toast("The host ended the meeting."); }
-    if (out && flow === "waiting") { pre.current?.stream?.getTracks().forEach((t) => t.stop()); }
+    if (out && flow === "waiting") { pre.current?.blur?.effect.stop(); pre.current?.stream?.getTracks().forEach((t) => t.stop()); pre.current?.blur?.raw.stop(); }
+    if ((out || ended) && blur.isOn()) blur.dispose();
   }, [out, ended, flow]);
   useEffect(() => () => { void session.current?.leave(); }, []);
 
@@ -187,13 +191,13 @@ export default function MeetingRoom() {
     const onKey = (e: KeyboardEvent) => {
       const a = actionFor(e as unknown as Parameters<typeof actionFor>[0]); if (!a) return;
       e.preventDefault();
-      if (a === "mute") void toggleMute(); else if (a === "camera") void toggleCamera(); else if (a === "hand") void toggleHand(); else if (a === "fullscreen") void toggleFullscreen(); else if (a === "view") toggleView();
+      if (a === "mute") void toggleMute(); else if (a === "camera") void toggleCamera(); else if (a === "hand") void toggleHand(); else if (a === "blur") blur.toggle(); else if (a === "fullscreen") void toggleFullscreen(); else if (a === "view") toggleView();
     };
     window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey);
   }, [flow, toggleMute, toggleCamera, toggleHand, toggleFullscreen, toggleView]);
   useEffect(() => { if (panel === "chat") setUnread(0); }, [panel, chat.length]);
 
-  const leave = async () => { if (rec.running()) await rec.finish(true); const ending = session.current; session.current = null; setFlow("left"); await ending?.leave(); };      // the screen answers at once; the connections close behind it
+  const leave = async () => { if (rec.running()) await rec.finish(true); const ending = session.current; session.current = null; setFlow("left"); await ending?.leave(); blur.dispose(); };      // the screen answers at once; the connections close behind it
   const call = async (fn: string, args: Record<string, unknown>, ok?: string) => { const { data, error: err } = await db.rpc(fn, { p_meeting: id, ...args }); if (err) toast.error(explain(err.message)); else if (ok) toast.success(ok); return data; };
   const endForAll = async () => { if (rec.running()) await rec.finish(true); const { error: err } = await db.rpc("meeting_end", { p_meeting: id }); if (err) toast.error(explain(err.message)); else void supabase.functions.invoke("meeting-wrapup", { body: { meeting_id: id } }); };      // the notes start at once; the schedule would do it within minutes anyway
   const send = async () => { const body = draft.trim(); if (!body) return; setDraft(""); const { error: err } = await db.rpc("meeting_post_message", { p_meeting: id, p_body: body }); if (err) { toast.error(explain(err.message)); setDraft(body); } };
@@ -221,7 +225,7 @@ export default function MeetingRoom() {
     <Centered title={meeting.title}>
       <p data-testid="waiting-room" className="text-lg">Waiting for the host to let you in…</p>
       <p className="text-sm text-slate-300">Your camera and microphone stay off until you are let in. You can close this page; come back to the same link.</p>
-      <button className="underline" onClick={() => { pre.current?.stream?.getTracks().forEach((t) => t.stop()); setFlow("prejoin"); }}>Cancel</button>
+      <button className="underline" onClick={() => { pre.current?.blur?.effect.stop(); pre.current?.stream?.getTracks().forEach((t) => t.stop()); pre.current?.blur?.raw.stop(); setFlow("prejoin"); }}>Cancel</button>
     </Centered>);
   if (flow === "prejoin" || flow === "entering") {
     const when = meeting.starts_at ? formatWhen(meeting.starts_at, browserZone(), meeting.timezone) : null;
@@ -251,6 +255,7 @@ export default function MeetingRoom() {
         {!isGuest && <button className="ml-auto flex items-center gap-1 text-slate-300 hover:text-white" onClick={() => { void navigator.clipboard?.writeText(meetingLink(window.location.origin, id)); toast("Link copied"); }}><Copy className="h-4 w-4" />Copy link</button>}
       </header>
       {note && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="meeting-note">{note}</p>}
+      {blur.slow && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="blur-slow">Your computer is finding the blur hard to keep up with. If the picture looks jerky, turn the blur off.</p>}
       {!relay && <p className="bg-amber-500/15 px-4 py-1 text-xs text-amber-200" data-testid="meeting-no-relay">The relay service did not answer, so the call may not connect on strict networks.</p>}
       {isHost && waitingList.length > 0 && (
         <div data-testid="waiting-banner" className="space-y-1 border-b border-amber-400/30 bg-amber-500/15 px-4 py-2 text-sm">
@@ -357,6 +362,8 @@ export default function MeetingRoom() {
       <footer className="flex flex-wrap items-center justify-center gap-2 border-t border-white/10 p-3">
         <Ctl testId="ctl-mic" label={s?.muted ? (amHostMuted ? "Unmute (the host muted you)" : "Unmute (M)") : "Mute (M)"} off={!!s?.muted || !s?.hasMic} disabled={!s?.hasMic} onClick={toggleMute}>{s?.muted || !s?.hasMic ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}</Ctl>
         <Ctl testId="ctl-camera" label={s?.cameraOff ? "Camera on (V)" : "Camera off (V)"} off={!!s?.cameraOff || !s?.hasCamera} disabled={!s?.hasCamera} onClick={toggleCamera}>{s?.cameraOff || !s?.hasCamera ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}</Ctl>
+        <Ctl testId="ctl-blur" label={blur.state === "on" ? "Turn the background blur off (B)" : blur.state === "loading" ? "Getting the blur ready…" : "Blur my background (B)"} off={false} active={blur.state === "on"} disabled={!s?.hasCamera || blur.state === "loading"} onClick={blur.toggle}><Aperture className="h-5 w-5" /></Ctl>
+        {blur.state === "on" && <select data-testid="blur-level" aria-label="Blur strength" value={blur.level} onChange={(e) => blur.changeLevel(e.target.value as "light" | "strong")} className="rounded bg-slate-700 px-1 py-1 text-xs">{LEVELS.map((l) => <option key={l} value={l}>{l === "light" ? "Light" : "Strong"}</option>)}</select>}
         <Ctl testId="ctl-share" label={s?.sharing ? "Stop sharing" : "Share screen"} off={false} active={!!s?.sharing} onClick={share}><MonitorUp className="h-5 w-5" /></Ctl>
         <Ctl testId="ctl-hand" label={raised >= 0 ? "Lower your hand (H)" : "Raise your hand (H)"} off={false} active={raised >= 0} onClick={toggleHand}><Hand className="h-5 w-5" /></Ctl>
         <div className="relative">
