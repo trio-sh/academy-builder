@@ -191,16 +191,19 @@ const OPENROUTER_MODELS = new Set([
   "meta/muse-ember-1.1:free",
   "scaledown/toolcall:free",
   "recursive/flint-v1.1:free",
+  // Refreshed 2026-12-21
+  "z-ai/glm-5.3:free",
+  "prime-intellect/intellect-4:free",
 ]);
 
 const KILO_DEFAULT_MODEL = "kilo-auto/free";
 const KILO_FALLBACK_MODELS = [
-  // Top 5 Kilo free models (ranked by context_length desc, then max_completion_tokens desc) — refreshed 2026-12-14
-  "meta/muse-ember-1.1:free",                  // ctx=1048576, max_tok=524288
-  "reflection/beam-contributor",               // ctx=1048576, max_tok=131072
+  // Top 5 Kilo free models (ranked by context_length desc, then max_completion_tokens desc) — refreshed 2026-12-21
+  "prime-intellect/intellect-4:free",          // ctx=1048576, max_tok=131072
   "scaledown/toolcall:free",                   // ctx=1000000, max_tok=900000
   "nvidia/nemotron-3.5-super-vl:free",         // ctx=1000000, max_tok=131072
   "nvidia/nemotron-3.5-lightning:free",        // ctx=1000000, max_tok=65536
+  "nvidia/nemotron-3-ultra-550b-a55b:free",    // ctx=1000000, max_tok=65536
   // OpenRouter free models (tool-capable)
   "tencent/hy3:free",
   "moonshotai/kimi-k2.6:free",
@@ -245,6 +248,8 @@ const KILO_FALLBACK_MODELS = [
   "meta/muse-ember-1.1:free",                  // ctx=1048576, max_tok=524288, coding/agentic (Meta)
   "scaledown/toolcall:free",                   // ctx=1000000, max_tok=900000, tool-call specialist (ScaleDown)
   "recursive/flint-v1.1:free",                 // ctx=262144, max_tok=235929, coding/agentic (Recursive)
+  // OpenRouter free models added 2026-12-21
+  "z-ai/glm-5.3:free",                          // ctx=1048576, max_tok=943718, coding/agentic (Zhipu AI)
 ];
 const PRAXIS_API_KEY = process.env.PRAXIS_API_KEY || "";
 
