@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import SiteContentAdmin from "./SiteContentAdmin";
 import AdvertsStaging from "@/pages/dashboard/AdvertsStaging";
 import AdsAdmin from "@/pages/dashboard/admin/AdsAdmin";
+import MinutesOutline from "@/pages/dashboard/admin/MinutesOutline";
 import type { Database } from "@/types/database.types";
 import {
   LineChart,
@@ -163,6 +164,7 @@ const navItems = [
   { name: "Communications", href: "/dashboard/admin/communications", icon: Mail },
   { name: "Advertisements", href: "/dashboard/admin/adverts", icon: Megaphone },
   { name: "Ads", href: "/dashboard/admin/ads", icon: Target },
+  { name: "Minutes outline", href: "/dashboard/admin/minutes-outline", icon: FileText },
   { name: "Site content", href: "/dashboard/admin/site-content", icon: PencilLine },
   { name: "Reports", href: "/dashboard/admin/reports", icon: FileText },
   { name: "Evidence Review", href: "/dashboard/admin/evidence-review", icon: ShieldCheck },
@@ -2626,6 +2628,7 @@ const AdminDashboard = () => {
         <Route path="communications" element={<CommunicationsPage />} />
         <Route path="adverts" element={<AdvertsStaging />} />
         <Route path="ads" element={<AdsAdmin />} />
+        <Route path="minutes-outline" element={<MinutesOutline />} />
         <Route path="site-content" element={<SiteContentAdmin />} />
         <Route path="reports" element={<Reports />} />
         <Route path="evidence-review" element={<EvidenceReview />} />
