@@ -9,6 +9,9 @@
 - `20270276000000_call_fixes.sql` (record `call-fixes-apply.json`, rollback `rollback_call_fixes.sql`) and `20270277000000_guest_minutes_email.sql` (record `call-fixes-guest-email-apply.json`, rollback `rollback_guest_minutes_email.sql`); both rollbacks rehearsed on the throwaway database (removed, re-applied, tests green).
 - Functions: `send-email` v10 (verify_jwt off; it checks the caller itself: server key by exact constant-time match, people by their sign-in), `meeting-wrapup` v11, `meeting-notes` v10. Live smoke: no sign-in 401; forged server token 403; publishable key 403; server key with an unknown kind 400.
 
+## Live end-to-end run (22 Dec 2026, test meeting, then deleted)
+Administrator created a meeting with guests; invited an outside Gmail address by address; the personal-invitation email was sent (`meeting_guest_invite`, `sent`, 22:16 UTC); the link joined the guest straight in (admitted, no waiting room); 8 transcript lines were added; the meeting was ended; the scheduled job made the notes and emailed them (`meeting_summary`, `sent`, 22:20 UTC, wrap-up `done`, no error). The meeting and its attendance rows were removed.
+
 ## Tests (real numbers)
 - Database: `meetings-call-fixes.db.test.ts` 13 tests; all meeting and board database files 163 pass.
 - Unit and component: `npm test` 1035 pass (61 files), including `meetingWrapup`, `meetingNotes`, `sendEmail` (33) and `meetingInvites` (11).
@@ -20,4 +23,4 @@ Wrap-up handler (5), notes outline (5), database (6: reopen window, invite host 
 
 ## Not tested
 - Real browsers on a phone for the new screens (only roles and visibility checked).
-- Reading the minutes email for a guest with no account in a real inbox: covered by tests of the email text and addresses, not an end-to-end run (see the hand-over note).
+- Reading the two emails of the live run below in the inbox: the mail tool was no longer connected, so delivery is shown by the server log (both `sent`), not by reading the message. The earlier delivery check was read in the inbox.
