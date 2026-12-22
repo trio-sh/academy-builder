@@ -50,7 +50,7 @@ export const MEETING_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 
 /** the words for the database's refusals, so a person is told something they can act on */
 export function explain(message: string): string {
-  const code = /MEETING_[A-Z_]+/.exec(message)?.[0];
+  const code = /(?:MEETING|MINUTES)_[A-Z_]+/.exec(message)?.[0];
   const words: Record<string, string> = {
     MEETING_INVITEE_NOT_ALLOWED: "One of the people you chose cannot be invited to this kind of meeting.",
     MEETING_NEEDS_SOMEONE_TO_MEET: "Choose at least one person to meet.",
@@ -78,6 +78,17 @@ export function explain(message: string): string {
     MEETING_TIMEZONE_INVALID: "That time zone is not recognised.",
     MEETING_RECURRENCE_INVALID: "Check how often the meeting repeats.",
     MEETING_START_IN_THE_PAST: "That time has already passed.",
+    MEETING_NOT_ENDED: "This meeting is not ended, so there is nothing to reopen.",
+    MEETING_TOO_OLD_TO_REOPEN: "A meeting can only be reopened within a day of ending. Start a new one.",
+    MEETING_ALREADY_WRAPPED_UP: "The notes for this meeting have already been made, so it cannot be reopened.",
+    MEETING_ALREADY_ENDED: "This meeting has ended, so nobody can be invited to it.",
+    MEETING_INVITE_NOT_ALLOWED: "A mentor and candidate meeting is only for the two of you, so it cannot take guests.",
+    MEETING_INVITE_LIST_INVALID: "Invite between one and ten people at a time, with names of up to 60 characters.",
+    MEETING_INVITE_EMAIL_INVALID: "One of the email addresses is not valid. Check it and try again.",
+    MEETING_NOT_A_GUEST: "You are not a guest of this meeting.",
+    MINUTES_ADMIN_ONLY: "Only an administrator can change the minutes outline.",
+    MINUTES_SCOPE_INVALID: "Choose which kind of meeting the outline is for.",
+    MINUTES_SECTIONS_INVALID: "An outline has 2 to 12 headings, each with a different title of up to 60 characters. \"In attendance\" and \"Polls\" are added for you.",
     MEETING_STARTS_OUT_OF_ORDER: "The meeting times must be in order.",
   };
   return (code && words[code]) || "That did not work. Please try again.";

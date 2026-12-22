@@ -58,3 +58,10 @@ export function createGuestClient(initialToken: string, env = ENV()): { client: 
 }
 /** when to ask for a fresh pass: ten minutes before this one runs out (never sooner than a minute from now) */
 export const refreshInMs = (expiresAtSeconds: number, nowMs = Date.now()) => Math.max(60_000, expiresAtSeconds * 1000 - nowMs - 10 * 60_000);
+
+/** the optional address a guest leaves to be sent the minutes; true if it was kept (or nothing was given), false if it is not a valid address or could not be saved */
+export async function guestLeaveEmail(client: Pick<SupabaseClient, "rpc">, meetingId: string, email: string): Promise<boolean> {
+  const e = email.trim(); if (!e) return true;
+  if (!/^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]{2,}$/.test(e) || e.length > 254) return false;
+  try { const { error } = await client.rpc("meeting_guest_set_email", { p_meeting: meetingId, p_email: e }); return !error; } catch { return false; }
+}

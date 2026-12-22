@@ -27,6 +27,8 @@ const deps: Deps = {
       admin.from("meeting_notes").select("body").eq("meeting_id", id).maybeSingle(),
     ]);
     const { data: adm } = await admin.from("meeting_admissions").select("user_id").eq("meeting_id", id).eq("status", "admitted");
+    const [{ data: tpl }, { data: invs }] = await Promise.all([admin.from("minutes_templates").select("scope,sections").in("scope", [m.kind, "default"]), admin.from("meeting_guest_invites").select("email,name").eq("meeting_id", id).is("joined_at", null)]);
+    const outline = ((tpl ?? []) as { scope: string; sections: unknown }[]).find((t) => t.scope === m.kind)?.sections ?? ((tpl ?? []) as { scope: string; sections: unknown }[]).find((t) => t.scope === "default")?.sections;          // the outline set for this kind of meeting, else for all, else the standard one
     const [{ data: att }, { data: mem }] = await Promise.all([admin.from("meeting_attendance").select("person_id,display_name,is_guest,member_role,first_joined_at,last_seen_at,left_at,seconds").eq("meeting_id", id).order("first_joined_at"), admin.from("meeting_members").select("user_id,member_role").eq("meeting_id", id)]);
     const { data: pl } = await admin.from("meeting_polls").select("question,options,counts,voters,multiple,anonymous,status").eq("meeting_id", id).order("seq").limit(30);
     const polls = (pl ?? []).map((p: { question: string; options: unknown; counts: unknown; voters: number; multiple: boolean; anonymous: boolean; status: string }) => ({ question: p.question, options: (Array.isArray(p.options) ? p.options : []).map(String), counts: (Array.isArray(p.counts) ? p.counts : []).map(Number), voters: Number(p.voters) || 0, multiple: !!p.multiple, anonymous: !!p.anonymous, open: p.status === "open" }));
@@ -38,7 +40,8 @@ const deps: Deps = {
       attendees: (adm ?? []).map((a: { user_id: string }) => String(nm.get(a.user_id) ?? "Attendee")), date: String(m.starts_at ?? m.created_at ?? "").slice(0, 10),
       present: (att ?? []).map((a: { display_name: string; is_guest: boolean; member_role: string; first_joined_at: string; last_seen_at: string; left_at: string | null; seconds: number }) => ({ name: a.display_name, role: a.member_role === "host" ? "host" as const : "guest" as const, isGuest: a.is_guest, joinedAt: a.first_joined_at, leftAt: a.left_at ?? a.last_seen_at, minutes: Math.floor((a.seconds + 30) / 60) })),
       polls,
-      invited: (mem ?? []).map((r: { user_id: string }) => String(nm.get(r.user_id) ?? "Invited person")),
+      invited: [...(mem ?? []).map((r: { user_id: string }) => String(nm.get(r.user_id) ?? "Invited person")), ...((invs ?? []) as { email: string; name: string | null }[]).map((i) => i.name ?? i.email)],
+      sections: outline as never,
       lines: (caps ?? []).map((c: { speaker_id: string | null; body: string; spoken_at: string }) => ({ speaker: (c.speaker_id && nm.get(c.speaker_id)) || "Speaker", text: c.body, at: c.spoken_at })) };
   },
   complete: async (messages) => {
@@ -54,10 +57,14 @@ const deps: Deps = {
     if (error && error.code !== "23505") throw error;                                    // already posted is fine
   },
   emailSummary: async (id) => {
-    const r = await fetch(`${URL_}/functions/v1/send-email`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${SERVICE}`, apikey: ANON }, body: JSON.stringify({ kind: "meeting_summary", meeting_id: id }), signal: AbortSignal.timeout(60_000) });
-    const j = await r.json().catch(() => ({}));
-    return { sent: Number(j?.sent ?? 0), attendees: Number(j?.sent ?? 0) + (Array.isArray(j?.failed) ? j.failed.length : 0) };
+    try {
+      const r = await fetch(`${URL_}/functions/v1/send-email`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${SERVICE}`, apikey: SERVICE }, body: JSON.stringify({ kind: "meeting_summary", meeting_id: id }), signal: AbortSignal.timeout(60_000) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) return { sent: 0, attendees: 0, ok: false, error: `send-email answered ${r.status}: ${String(j?.error ?? j?.message ?? j?.msg ?? "").slice(0, 100)}` };
+      return { sent: Number(j?.sent ?? 0), attendees: Number(j?.sent ?? 0) + (Array.isArray(j?.failed) ? j.failed.length : 0), ok: true };
+    } catch (e) { return { sent: 0, attendees: 0, ok: false, error: `send-email not reached: ${String((e as Error)?.message ?? e).slice(0, 100)}` }; }
   },
+  note: async (id, text) => { await admin.rpc("meeting_wrapup_note", { p_meeting: id, p_error: text }); },
   sweepRecordings: async () => {
     await admin.rpc("meeting_recording_sweep");
     const { data } = await admin.rpc("meeting_recording_expired", { p_limit: 100 });

@@ -5,7 +5,7 @@
  */
 import { MIN_LINES, makeNotes, type Line, type PollResult, type Presence } from "./notes.ts";
 
-export interface Loaded { host_id: string; title: string; kind: string; lines: Line[]; notes: string | null; posted: boolean; emailed: boolean; attendees: string[]; present?: Presence[]; invited?: string[]; polls?: PollResult[]; date: string }
+export interface Loaded { host_id: string; title: string; kind: string; lines: Line[]; notes: string | null; posted: boolean; emailed: boolean; attendees: string[]; present?: Presence[]; invited?: string[]; polls?: PollResult[]; sections?: unknown; date: string }
 export interface Deps {
   /** true for the server's own call (its schedule secret or its service key) */
   isServer: (req: Request) => boolean;
@@ -15,7 +15,10 @@ export interface Deps {
   complete: (messages: { role: "system" | "user"; content: string }[]) => Promise<string>;
   saveNotes: (meetingId: string, body: string) => Promise<void>;
   postToForum: (meetingId: string, title: string, body: string) => Promise<void>;       // must treat "already posted" as success
-  emailSummary: (meetingId: string) => Promise<{ sent: number; attendees: number }>;
+  /** ok is false when the email function itself could not be asked or refused (error says how); that is a failure to retry, never "nobody to email" */
+  emailSummary: (meetingId: string) => Promise<{ sent: number; attendees: number; ok: boolean; error?: string }>;
+  /** keeps (or, with null, clears) the reason the last step failed, where the host and the administrators can see it */
+  note: (meetingId: string, text: string | null) => Promise<void>;
   /** the server's housekeeping for recordings: close ones whose host went away, remove the files of expired ones */
   sweepRecordings: () => Promise<void>;
   finish: (meetingId: string, status: "done" | "skipped" | "failed", posted: boolean, emailed: boolean) => Promise<void>;
@@ -35,16 +38,23 @@ export async function wrapUp(id: string, d: Deps): Promise<Outcome> {
     if (m.lines.length < MIN_LINES && !m.notes) { await d.finish(id, "skipped", false, false); return { meeting_id: id, status: "skipped", posted, emailed }; }
     let notes = m.notes;
     if (!notes) {
-      notes = await makeNotes(d.complete, { title: m.title, kind: m.kind, date: m.date, attendees: m.attendees, present: m.present, invited: m.invited, polls: m.polls }, m.lines);
+      notes = await makeNotes(d.complete, { title: m.title, kind: m.kind, date: m.date, attendees: m.attendees, present: m.present, invited: m.invited, polls: m.polls, sections: m.sections as never }, m.lines);
       if (!notes) throw new Error("no_notes");
       await d.saveNotes(id, notes);
     }
     if (m.kind === "board") { if (!m.posted) await d.postToForum(id, m.title, forumBody(notes)); posted = true; }
-    if (!m.emailed) { const r = await d.emailSummary(id); emailed = r.sent > 0; if (r.attendees > 0 && r.sent === 0) { await d.finish(id, "failed", posted, false); return { meeting_id: id, status: "failed", posted, emailed }; } }
+    if (!m.emailed) {
+      const r = await d.emailSummary(id);
+      if (!r.ok) { await d.note(id, r.error ?? "email_failed").catch(() => {}); await d.finish(id, "failed", posted, false); return { meeting_id: id, status: "failed", posted, emailed }; }
+      emailed = r.sent > 0;
+      if (r.attendees > 0 && r.sent === 0) { await d.note(id, "email_none_sent").catch(() => {}); await d.finish(id, "failed", posted, false); return { meeting_id: id, status: "failed", posted, emailed }; }
+      await d.note(id, r.attendees === 0 ? "no_usable_email_addresses" : r.sent < r.attendees ? `emailed_${r.sent}_of_${r.attendees}` : null).catch(() => {});       // nobody had an address to send to, or some could not be reached: said, not hidden
+    }
     else emailed = true;
     await d.finish(id, "done", posted, emailed);
     return { meeting_id: id, status: "done", posted, emailed };
-  } catch {
+  } catch (e) {
+    await d.note(id, `step_failed: ${String((e as Error)?.message ?? e).slice(0, 120)}`).catch(() => {});
     await d.finish(id, "failed", posted, emailed).catch(() => {});
     return { meeting_id: id, status: "failed", posted, emailed };
   }
