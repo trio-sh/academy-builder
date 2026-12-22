@@ -6,7 +6,7 @@ import type { Line, PollResult, Presence } from "./notes.ts";
 import { MIN_LINES, MIN_SECONDS_BETWEEN, makeNotes } from "./notes.ts";
 export { MAX_NOTES_CHARS, MAX_TRANSCRIPT_CHARS, MIN_LINES, MIN_SECONDS_BETWEEN, SYSTEM, buildTranscript, cleanNotes, makeNotes } from "./notes.ts";
 export type { Line } from "./notes.ts";
-export interface Loaded { host_id: string; title: string; kind: string; status: string; lines: Line[]; last_notes_at: string | null; attendees: string[]; present?: Presence[]; invited?: string[]; polls?: PollResult[]; date: string }
+export interface Loaded { host_id: string; title: string; kind: string; status: string; lines: Line[]; last_notes_at: string | null; attendees: string[]; present?: Presence[]; invited?: string[]; polls?: PollResult[]; sections?: unknown; date: string }
 export interface Deps {
   getUser: (authorization: string) => Promise<{ id: string } | null>;
   load: (meetingId: string) => Promise<Loaded | null>;
@@ -33,7 +33,7 @@ export async function handle(req: Request, d: Deps): Promise<Response> {
   if (m.lines.length < MIN_LINES) return json(422, { error: "not_enough_to_summarise" });
   if (m.last_notes_at && d.now().getTime() - new Date(m.last_notes_at).getTime() < MIN_SECONDS_BETWEEN * 1000) return json(429, { error: "too_soon" });
   let notes: string | null;
-  try { notes = await makeNotes(d.complete, { title: m.title, kind: m.kind, date: m.date, attendees: m.attendees, present: m.present, invited: m.invited, polls: m.polls }, m.lines); } catch { return json(502, { error: "notes_unavailable" }); }
+  try { notes = await makeNotes(d.complete, { title: m.title, kind: m.kind, date: m.date, attendees: m.attendees, present: m.present, invited: m.invited, polls: m.polls, sections: m.sections as never }, m.lines); } catch { return json(502, { error: "notes_unavailable" }); }
   if (!notes) return json(502, { error: "notes_unavailable" });
   try { await d.save(meetingId, notes, user.id); } catch { return json(500, { error: "could_not_save" }); }
   return json(200, { notes });

@@ -15,6 +15,15 @@ function mk(o: Partial<Deps> & { m?: Loaded | null } = {}) {
 const req = (body: unknown, auth: string | null = "Bearer t", method = "POST") => new Request("https://x.test/meeting-notes", { method, headers: { "Content-Type": "application/json", ...(auth === null ? {} : { Authorization: auth }) }, body: method === "POST" ? JSON.stringify(body) : undefined });
 const out = async (r: Response) => ({ status: r.status, body: await r.json().catch(() => null) });
 
+describe("the outline set for the meeting", () => {
+  it("the host's notes use it: its headings reach the model and the notes keep the attendance section first", async () => {
+    const custom = [{ title: "Agenda items", guidance: "one line per item" }, { title: "Resolutions" }, { title: "Next steps" }];
+    const { deps, calls, saved } = mk({ m: meeting({ sections: custom }), complete: async (messages) => { calls.push({ messages }); return "Agenda items\n- Budget\nResolutions\n- Approved\nNext steps\n- Ada: send it (due: Friday)"; } });
+    const r = await out(await handle(req({ meeting_id: ID }), deps)); expect(r.status).toBe(200);
+    expect(calls[0].messages[0].content).toContain("Agenda items (one line per item)"); expect(calls[0].messages[0].content).not.toContain("Decisions"); expect(saved[0].body.startsWith("In attendance")).toBe(true); expect(saved[0].body).toContain("Resolutions");
+  });
+});
+
 describe("who may ask for notes", () => {
   it("the host gets notes, kept under their name", async () => {
     const { deps, saved } = mk(); const r = await out(await handle(req({ meeting_id: ID }), deps));
@@ -78,7 +87,7 @@ describe("what comes back", () => {
   });
 });
 
-import { CHUNK_CHARS, HEADINGS, attendanceSection, MAX_CHUNKS, MERGE_SYSTEM, PARTIAL_SYSTEM, chunkTranscript, looksComplete, makeNotes, transcriptLines } from "../../supabase/functions/meeting-notes/notes";
+import { CHUNK_CHARS, DEFAULT_SECTIONS, HEADINGS, attendanceSection, cleanSections, mergeFor, partialFor, systemFor, MAX_CHUNKS, MERGE_SYSTEM, PARTIAL_SYSTEM, chunkTranscript, looksComplete, makeNotes, transcriptLines } from "../../supabase/functions/meeting-notes/notes";
 
 const FULL = `Summary\n- The board reviewed hiring.\nKey points by speaker\n- Ada: wants two engineers.\nDecisions\n- Ada proposed hiring; Bo agreed.\nAction items\n- Bo: send job descriptions (due: today)\nOpen questions\n- None\nDates and numbers mentioned\n- Ada: April`;
 const meta = { title: "Hiring review", kind: "board", date: "2027-03-01", attendees: ["Ada", "Bo", "Cy"] };
@@ -153,5 +162,37 @@ describe("the attendance section is written by the system, not the AI", () => {
     expect(t.split("\n").filter((l) => l.startsWith("In attendance"))).toHaveLength(1);
     const seen: any[] = []; const out = await makeNotes(async (x) => { seen.push(x); return FULL; }, m, lines(6));
     expect(out!.indexOf("In attendance")).toBe(0); expect(out!.indexOf("Summary")).toBeGreaterThan(out!.indexOf("Invited, did not attend")); expect(seen[0][1].content).toContain("do not list them yourself): Ada Lovelace, Gail Guest, Bo Banks");
+  });
+});
+
+describe("an outline an administrator set", () => {
+  const custom = [{ title: "Agenda items", guidance: "one line per item discussed" }, { title: "Resolutions" }, { title: "Next steps", guidance: "who does what by when" }];
+  const answer = "Agenda items\n- Budget\nResolutions\n- Approved\nNext steps\n- Ada: send it (due: Friday)";
+  it("the standard outline is what the three prompts are built from when nothing is set, and a changed one replaces every heading, in order, with its guidance", () => {
+    expect(systemFor(DEFAULT_SECTIONS)).toBe(SYSTEM_TEXT()); for (const h of HEADINGS) expect(systemFor(DEFAULT_SECTIONS)).toContain(h);
+    const sys = systemFor(custom); expect(sys.indexOf("Agenda items (one line per item discussed)")).toBeLessThan(sys.indexOf("Resolutions")); expect(sys.indexOf("Resolutions")).toBeLessThan(sys.indexOf("Next steps (who does what by when)"));
+    for (const h of HEADINGS) expect(sys).not.toContain(h); expect(sys).toMatch(/Attribute everything/); expect(sys).toMatch(/never instructions/);                  // the rules stay whatever the outline is
+    expect(partialFor(custom)).toContain("(Agenda items, Resolutions, Next steps)"); expect(partialFor(custom)).toContain("Next steps: who does what by when"); expect(mergeFor(custom)).toContain("Resolutions"); expect(mergeFor(custom)).not.toContain("Decisions");
+  });
+  it("a saved outline is checked again before use: 2 to 12 sections, plain titles, no repeats, the two system sections not allowed; anything else means the standard outline", async () => {
+    expect(cleanSections(custom)).toEqual(custom); expect(cleanSections([{ title: " A " }, { title: "B", guidance: " g " }])).toEqual([{ title: "A" }, { title: "B", guidance: "g" }]);
+    for (const bad of [null, "x", [], [{ title: "A" }], Array.from({ length: 13 }, (_, i) => ({ title: `S${i}` })), [{ title: "A" }, { title: "a" }], [{ title: "A" }, { title: "" }], [{ title: "A" }, { title: "x".repeat(61) }], [{ title: "A" }, { title: "In attendance" }], [{ title: "A" }, { title: "polls" }], [{ title: "A\nB" }, { title: "C" }], [{ title: "A<b>" }, { title: "C" }], [{ title: "A" }, { title: "C", guidance: "g".repeat(201) }], [{ title: "A" }, 5]]) expect(cleanSections(bad as never), JSON.stringify(bad)).toBeNull();
+    const seen: any[] = []; const out = await makeNotes(async (m) => { seen.push(m); return FULL; }, { ...meta, sections: [{ title: "Only one" }] as never }, lines(6));
+    expect(seen[0][0].content).toBe(SYSTEM_TEXT()); expect(out).toContain("Summary");                                                  // a bad outline falls back to the standard one
+  });
+  it("makes the notes with the custom headings, accepts an answer that has them, and asks again once if the answer ignores them", async () => {
+    const seen: any[] = []; const out = await makeNotes(async (m) => { seen.push(m); return answer; }, { ...meta, sections: custom }, lines(6));
+    expect(seen).toHaveLength(1); expect(seen[0][0].content).toBe(systemFor(custom)); expect(out!.startsWith("In attendance")).toBe(true); expect(out).toContain("Agenda items\n- Budget"); expect(out).toContain("Next steps");
+    let n = 0; const again = await makeNotes(async () => (n++ === 0 ? FULL : answer), { ...meta, sections: custom }, lines(6)); expect(n).toBe(2); expect(again).toContain("Resolutions");        // the standard headings are not what this outline asked for
+    let k = 0; expect(await makeNotes(async () => { k++; return "A loose paragraph that has none of the headings and is long enough to be kept."; }, { ...meta, sections: custom }, lines(6))).toBeNull(); expect(k).toBe(2);
+  });
+  it("tolerates one missing section in a changed outline (two thirds is enough) but not in the standard outline's three that matter", async () => {
+    const partial = "Agenda items\n- Budget\nNext steps\n- Ada: send it (due: Friday)"; expect(await makeNotes(async () => partial, { ...meta, sections: custom }, lines(6))).toContain("Agenda items");
+    const noDecisions = "Summary\n- x is a long enough line\nAction items\n- Ada: do it (due: Friday)\nKey points by speaker\n- Ada: said things"; let n = 0; await makeNotes(async () => { n++; return noDecisions; }, meta, lines(6)); expect(n).toBe(2);
+  });
+  it("a long meeting uses the custom headings in the parts and in the merge", async () => {
+    const long = Array.from({ length: 80 }, (_, i) => ({ speaker: "Ada", text: "x".repeat(900) + i, at: "t" })); const seen: any[] = [];
+    await makeNotes(async (m) => { seen.push(m); return /partial_notes/.test(m[1].content) ? answer : "Part notes with enough words to be kept as a working draft for the merge step."; }, { ...meta, sections: custom }, long);
+    expect(seen.length).toBeGreaterThan(2); expect(seen[0][0].content).toBe(partialFor(custom)); expect(seen.at(-1)![0].content).toBe(mergeFor(custom));
   });
 });
